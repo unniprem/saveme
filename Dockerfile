@@ -88,6 +88,43 @@ RUN ./configure \
     && make -j"$(nproc)" \
     && make install
 
+# --- python: the app's packages in a virtual environment, and the Whisper models. A file
+# deleted in a later layer still ships in the earlier one, so the packages are trimmed here
+# and the runtime stage copies only what's left. Keep this FROM the same as the runtime's:
+# the venv's python is a link to the base image's.
+FROM python:3.12-slim-trixie AS python
+RUN python -m venv /opt/venv
+ENV PATH=/opt/venv/bin:$PATH
+WORKDIR /src
+COPY requirements.txt ./
+RUN pip install --no-cache-dir -r requirements.txt
+# No-op unless overridden: docker compose build --build-arg YTDLP_VERSION=<new>
+ARG YTDLP_VERSION=2026.10.26
+RUN pip install --no-cache-dir "yt-dlp[default]==${YTDLP_VERSION}"
+
+# AI Highlights: faster-whisper models, fetched at build time into a root-owned Hugging Face
+# cache the app can read but not change. At runtime the transcriber can't open any network
+# connection, so a model must be here: rebuild with --build-arg WHISPER_MODELS="base small"
+# to add one (WHISPER_MODEL picks which is used).
+ARG WHISPER_MODELS=base
+ENV HF_HOME=/opt/huggingface HF_HUB_DISABLE_TELEMETRY=1
+COPY app/transcript.py app/whisper_models.py app/errors.py app/__init__.py /tmp/models/app/
+RUN cd /tmp/models && python -m app.whisper_models ${WHISPER_MODELS} \
+    && rm -rf /tmp/models "${HF_HOME}/xet" \
+    && chmod -R a+rX "${HF_HOME}"
+
+# Leave out what SaveMe never runs (about 130 MB):
+#   - PyAV (~92 MB). faster-whisper imports it to decode audio files, but SaveMe passes it
+#     samples, so a stub stands in for the import (docker/pyav_stub.py). PyAV also brought a
+#     second, full FFmpeg: every decoder, and the network protocols the build above leaves out.
+#   - hf-xet (~11 MB): it only speeds up downloads, and the models are fetched above.
+#   - onnxruntime's C-API library (~27 MB): its Python module has the runtime built in.
+#   - pip: nothing is installed at runtime.
+RUN pip uninstall -q -y av hf-xet \
+    && rm /opt/venv/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime.so.* \
+    && python -m pip uninstall -q -y pip
+COPY docker/pyav_stub.py /opt/venv/lib/python3.12/site-packages/av/__init__.py
+
 # --- runtime
 FROM python:3.12-slim-trixie
 # The shared libraries the ffmpeg build links against: libmp3lame0 (MP3), libx264-164 (H.264),
@@ -109,26 +146,18 @@ COPY --from=deno /deno /usr/local/bin/deno
 ARG DENO_VERSION
 RUN deno --version | grep -q "^deno ${DENO_VERSION} "
 
-WORKDIR /app
-COPY requirements.txt ./
-RUN pip install --no-cache-dir -r requirements.txt
-# No-op unless overridden: docker compose build --build-arg YTDLP_VERSION=<new>
-ARG YTDLP_VERSION=2026.10.26
-RUN pip install --no-cache-dir "yt-dlp[default]==${YTDLP_VERSION}"
-
-# AI Highlights: faster-whisper models, fetched at build time into a root-owned Hugging Face
-# cache the app can read but not change. At runtime the transcriber can't open any network
-# connection, so a model must be here: rebuild with --build-arg WHISPER_MODELS="base small"
-# to add one (WHISPER_MODEL picks which is used).
-ARG WHISPER_MODELS=base
+# The app's packages and the Whisper models, trimmed in the python stage. Root-owned, like
+# the app code: the app user can read them but not change them.
+COPY --from=python /opt/venv /opt/venv
+COPY --from=python /opt/huggingface /opt/huggingface
+ENV PATH=/opt/venv/bin:$PATH
 ENV HF_HOME=/opt/huggingface HF_HUB_DISABLE_TELEMETRY=1
-COPY app/transcript.py app/whisper_models.py app/errors.py app/__init__.py /tmp/models/app/
-RUN cd /tmp/models && python -m app.whisper_models ${WHISPER_MODELS} \
-    && rm -rf /tmp/models "${HF_HOME}/xet" \
-    && chmod -R a+rX "${HF_HOME}"
 # Nothing reaches Hugging Face at runtime.
 ENV HF_HUB_OFFLINE=1
+# Fail the build if the trim took something the app imports.
+RUN python -c "import faster_whisper, onnxruntime, ctranslate2, numpy, yt_dlp, fastapi, uvicorn, httpx"
 
+WORKDIR /app
 # App code stays root-owned, so the app user can read but not modify it.
 COPY app/ app/
 COPY static/ static/

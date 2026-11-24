@@ -2,6 +2,39 @@
 
 ---
 
+## 2026-11-24 19:33 IST — Session: A smaller Docker image
+
+### Summary
+
+The owner asked how to make the Docker image smaller. `saveme:local` was 770 MB: 344 MB of Python packages, 149 MB for the Whisper `base` model, 145 MB of Python and Debian base, 86 MB for Deno, 26 MB of caption libraries and fonts, and 20 MB of FFmpeg. Four things in the packages are never run: PyAV (92 MB), onnxruntime's C-API library (27 MB), hf-xet (11 MB) and pip. Removing them in a throwaway container showed face detection and Whisper still working, and the owner asked for that change on a branch, with the rest written down as a to-do. On `feature/slim-docker-image`, the packages are now installed and trimmed in a build stage, and the image is **632 MB** (−138 MB, −18%). Checks on the new image: the full local suite (1248 passed, 3 skipped, 8 deselected; 1245 before, plus 3 new packaging tests), `scripts/docker-ffmpeg-check.sh` (30 matrix checks, 664 integration tests in the image), `scripts/docker-smoke.sh` (a captioned 9:16 short rendered in the container), and by hand, 10 s of macOS `say` speech through `python -m app.transcriber` in the container (English, 0.84, word timings, VAD on). Not merged or pushed.
+
+### Changes Made
+
+| Commit    | Type  | Description |
+| --------- | ----- | ----------- |
+| `b2d8f83` | chore | Trim the image's Python packages in a build stage (770 MB to 632 MB) |
+| `380b214` | docs  | Give the slimmer image's size, and say the image leaves PyAV out |
+| `64657f7` | docs  | Add a TODO with the rest of the image-size work |
+
+### Key Decisions
+
+- **A build stage, not `pip uninstall` in the runtime stage.** A file deleted in a later layer still ships in the earlier one, so removing packages after installing them saves nothing. The new `python` stage installs into `/opt/venv`, fetches the Whisper models, trims, and the runtime copies `/opt/venv` and `/opt/huggingface`. It is `FROM` the same image as the runtime, because the venv's python is a link to the base image's (a packaging test pins this).
+- **A stub for PyAV instead of patching faster-whisper.** faster-whisper imports `av` at the top of `faster_whisper/audio.py` and uses it only inside `decode_audio`, which runs only when it's given a file. SaveMe passes the samples it read from the WAV (the fake model in the transcriber tests already reads `audio.dtype`, so a file would fail them). `docker/pyav_stub.py` lets the import succeed, and any use fails with an `AttributeError` that names SaveMe. Leaving PyAV out also removes a second, full FFmpeg with every decoder and the network protocols the minimal build leaves out. A native run still installs PyAV; only the image leaves it out.
+- **onnxruntime's `libonnxruntime.so.*` goes.** `onnxruntime_pybind11_state` doesn't link to it (no reference in the binary), and YuNet and Silero VAD sessions ran without it.
+- **hf-xet goes after the models are fetched.** It only speeds up Hugging Face downloads, and the container is offline at runtime.
+- **The runtime stage imports the app's packages at build time** (`faster_whisper, onnxruntime, ctranslate2, numpy, yt_dlp, fastapi, uvicorn, httpx`), so a trim that breaks an import fails the build rather than the first transcription.
+- **The FFmpeg check installs only the test tools.** Its test image used `pip install -r requirements-dev.txt`, which pins the app's packages too and would have put PyAV back. It now installs the five dev-only packages (the lines of `requirements-dev.txt` not in `requirements.txt`) into the venv with `--no-deps`, using the base image's pip, since the venv has none.
+- **The rest is in `TODO.md`:** ship the Whisper model already in 8-bit (about 70 MB less; needs a PyTorch conversion stage), and a real-speech step in the smoke test. Deno, the base image, FFmpeg and the compiled standard library were looked at and left, with the reasons there.
+
+### Issues Encountered
+
+- My first estimate counted pip's 12 MB as a saving. The base image's own pip sits in its base layer and can't be removed, so the real saving is about 130 MB from the packages. Measured: 138 MB in all.
+- The import check's layer is 4.6 MB: the standard library's compiled files, which the official Python image deletes. The old image carried the same 5 MB from its pip and model steps, and they speed up every worker's start, so they stay.
+- The owner's SaveMe was running from the old image (`saveme-saveme-1`, port 80). The smoke test recreates the compose service, which would have deleted any files waiting in that container, so it ran as a separate project (`COMPOSE_PROJECT_NAME=saveme-smoke SAVEME_PORT=18000`) and was taken down afterwards. The running app is still on the old image until it's recreated.
+- The old image is kept as `saveme:before` for comparison; remove it with `docker image rm saveme:before`.
+
+---
+
 ## 2026-11-24 17:55 IST — Session: Make shorts, one simple path to finished shorts
 
 ### Summary
