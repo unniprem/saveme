@@ -34,8 +34,15 @@ RUN mkdir /opt/minimal \
     && apt-get update \
     && apt-get install -y --no-install-recommends ffmpeg \
     && rm -rf /var/lib/apt/lists/*
-COPY requirements-dev.txt ./
-RUN pip install --no-cache-dir -r requirements-dev.txt
+COPY requirements.txt requirements-dev.txt /tmp/reqs/
+# Only the test tools, into the app's venv (which has no pip of its own, so the base image's
+# pip installs into it). requirements-dev.txt also pins the app's packages, and installing
+# those would bring back what the image leaves out (PyAV, hf-xet).
+RUN cd /tmp/reqs \
+    && grep -E '^[A-Za-z0-9]' requirements.txt > app.txt \
+    && grep -E '^[A-Za-z0-9]' requirements-dev.txt | grep -vxF -f app.txt > tools.txt \
+    && pip --python /opt/venv/bin/python install --no-cache-dir --no-deps -r tools.txt \
+    && rm -rf /tmp/reqs
 USER app
 ENV SAVEME_FFMPEG_DIR=/opt/minimal SAVEME_TEST_FFMPEG_DIR=/opt/minimal PYTHONDONTWRITEBYTECODE=1
 EOF
