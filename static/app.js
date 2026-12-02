@@ -65,6 +65,7 @@
   const el = {};
   for (const id of [
     "inspect-form", "url", "inspect", "status", "spinner", "status-text", "banner", "banner-text",
+    "home-screen-note",
     "result", "media", "thumb", "duration", "duration-text", "duration-line", "duration-line-text",
     "result-title", "source", "notices", "formats", "format-note", "download", "action-msg", "chip-tpl",
     "job", "job-kind", "job-name", "job-spin", "job-done", "job-fail", "job-status", "job-percent", "bar",
@@ -685,6 +686,9 @@
     el.resume.addEventListener("click", onResume);
     el.again.addEventListener("click", onAgain);
     el.thumb.addEventListener("error", () => placeMedia(false));
+    // navigator.standalone is iOS-only and true in a home-screen web app, which can't save
+    // downloads (Android's can, and leaves it undefined).
+    show(el.homeScreenNote, navigator.standalone === true);
     setState("idle");
 
     const saved = loadJob();

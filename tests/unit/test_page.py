@@ -133,12 +133,24 @@ def test_page_links_manifest_and_home_screen_icon():
     assert metas["apple-mobile-web-app-title"] == "SaveMe"
 
 
-def test_manifest_opens_the_page_as_an_app():
+def test_manifest_opens_the_page_in_the_browser():
+    # Not "standalone": an iPhone home-screen app has no download manager, so a saved file
+    # lands on an "Open in…" screen with no way back. In the browser, downloads work.
     m = _manifest()
     assert m["name"] == m["short_name"] == "SaveMe"
-    assert (m["id"], m["start_url"], m["scope"], m["display"]) == ("/", "/", "/", "standalone")
+    assert (m["id"], m["start_url"], m["scope"], m["display"]) == ("/", "/", "/", "browser")
     metas = {a.get("name"): a.get("content") for t, a in _parsed().tags if t == "meta"}
     assert m["theme_color"] == metas["theme-color"]
+
+
+def test_iphone_home_screen_app_says_to_use_safari():
+    # iOS 26 opens any site added to the Home Screen as a web app by default, whatever the
+    # manifest says, so the page itself warns when it runs that way.
+    notes = [a for t, a in _parsed().tags if a.get("id") == "home-screen-note"]
+    assert len(notes) == 1 and "hidden" in notes[0]
+    assert "Open as Web App" in _html()
+    js = (STATIC / "app.js").read_text(encoding="utf-8")
+    assert "show(el.homeScreenNote, navigator.standalone === true)" in js
 
 
 def test_manifest_icons_are_pngs_of_their_declared_size():
