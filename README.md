@@ -68,7 +68,7 @@ SaveMe sits in between: yt-dlp's reach, behind a one-page interface, running on 
 - A bounded queue, with limits on file size, job time and disk use
 - Automatic cleanup: files are deleted after you save them, or after a timeout
 - Light and dark mode, and a layout that works on a phone
-- Its own icon when you add it to your phone's home screen
+- Its own icon when you add it to your phone's home screen (on iPhone, turn off "Open as Web App" when you add it: downloads only work in Safari)
 - No database, accounts, cookies, analytics or external services
 
 ## Installation
