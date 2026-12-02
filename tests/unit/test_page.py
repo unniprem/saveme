@@ -3,9 +3,12 @@
 The CSP is `script-src 'self'; style-src 'self'`, so the page must not carry inline scripts,
 inline styles, style attributes or inline event handlers.
 """
+import json
 import re
 from html.parser import HTMLParser
 from pathlib import Path
+
+from tests.support import png
 
 STATIC = Path(__file__).resolve().parents[2] / "static"
 FOOTER = ("Only download media you have the right to save. "
@@ -110,6 +113,62 @@ def test_page_uses_brand_icon_and_logo():
     assert [a.get("src") for a in logos] == ["/static/brand/lockup-white.svg"]
     for name in ("icon.svg", "lockup-white.svg"):
         assert (STATIC / "brand" / name).is_file(), name
+
+
+def _manifest() -> dict:
+    return json.loads((STATIC / "manifest.webmanifest").read_text(encoding="utf-8"))
+
+
+def _static_file(url: str) -> Path:
+    assert url.startswith("/static/"), url
+    return STATIC / url.removeprefix("/static/")
+
+
+def test_page_links_manifest_and_home_screen_icon():
+    tags = _parsed().tags
+    links = {a.get("rel"): a.get("href") for t, a in tags if t == "link"}
+    assert links["manifest"] == "/static/manifest.webmanifest"
+    assert links["apple-touch-icon"] == "/static/brand/apple-touch-icon.png"
+    metas = {a.get("name"): a.get("content") for t, a in tags if t == "meta"}
+    assert metas["apple-mobile-web-app-title"] == "SaveMe"
+
+
+def test_manifest_opens_the_page_as_an_app():
+    m = _manifest()
+    assert m["name"] == m["short_name"] == "SaveMe"
+    assert (m["id"], m["start_url"], m["scope"], m["display"]) == ("/", "/", "/", "standalone")
+    metas = {a.get("name"): a.get("content") for t, a in _parsed().tags if t == "meta"}
+    assert m["theme_color"] == metas["theme-color"]
+
+
+def test_manifest_icons_are_pngs_of_their_declared_size():
+    icons = _manifest()["icons"]
+    assert {(i["sizes"], i["purpose"]) for i in icons} >= {
+        ("192x192", "any"), ("512x512", "any"), ("512x512", "maskable")}
+    for icon in icons:
+        assert icon["type"] == "image/png", icon["src"]
+        w, h = map(int, icon["sizes"].split("x"))
+        assert png.size(_static_file(icon["src"])) == (w, h), icon["src"]
+
+
+def test_apple_touch_icon_is_180px():
+    assert png.size(STATIC / "brand" / "apple-touch-icon.png") == (180, 180)
+
+
+def test_full_bleed_icons_have_no_transparent_pixels():
+    # iOS fills a home-screen icon's transparent pixels with black, and Android shows them
+    # inside a maskable icon's mask, so these two are drawn edge to edge.
+    maskable = [i["src"] for i in _manifest()["icons"] if i["purpose"] == "maskable"]
+    assert maskable
+    for url in [*maskable, "/static/brand/apple-touch-icon.png"]:
+        assert min(png.alphas(_static_file(url))) == 255, url
+
+
+def test_plain_icons_keep_the_rounded_corners():
+    # The "any" icons are icon.svg as drawn, so the corner outside its rounded square is clear.
+    for icon in _manifest()["icons"]:
+        if icon["purpose"] == "any":
+            assert png.alphas(_static_file(icon["src"]))[0] == 0, icon["src"]
 
 
 def test_brand_svgs_are_plain_drawings():

@@ -136,6 +136,22 @@ async def test_brand_svgs_served_as_images(client, name):
     assert r.content == (STATIC_DIR / "brand" / name).read_bytes()
 
 
+async def test_manifest_served_as_web_app_manifest(client):
+    r = await client.get("/static/manifest.webmanifest")
+    assert r.status_code == 200
+    assert r.headers["content-type"].split(";")[0] == "application/manifest+json"
+    assert r.content == (STATIC_DIR / "manifest.webmanifest").read_bytes()
+
+
+@pytest.mark.parametrize("name", ["icon-192.png", "icon-512.png", "icon-maskable-512.png",
+                                  "apple-touch-icon.png"])
+async def test_home_screen_icons_served_as_png(client, name):
+    r = await client.get(f"/static/brand/{name}")
+    assert r.status_code == 200
+    assert r.headers["content-type"] == "image/png"
+    assert r.content == (STATIC_DIR / "brand" / name).read_bytes()
+
+
 @pytest.mark.parametrize("path", ["/", "/health", "/static/app.js", "/static/brand/icon.svg", "/nope",
                                   "/api/jobs/x"])
 async def test_security_headers_on_index(client, path):
