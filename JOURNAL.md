@@ -2,6 +2,34 @@
 
 ---
 
+## 2026-12-02 19:50 IST — Session: Home-screen icon
+
+### Summary
+
+With SaveMe on the Pi, the owner asked whether the logo could be added for a PWA ("just add the logo", after being told what full installation would need). The page had only an SVG favicon, which home screens don't use, so adding it to a phone showed a screenshot or a letter. On `feature/pwa-icon` (branched from `feature/download-only`) the page now links `static/manifest.webmanifest` (SaveMe, standalone, theme colour `#2d0f92`) with 192 and 512 px PNG icons and a 512 px maskable one, plus a 180 px `apple-touch-icon` and `apple-mobile-web-app-title`. Checks: 11 new tests written first and seen failing (page links, manifest fields, each icon's PNG size, full-bleed icons with no transparent pixels, plain icons keeping their clear corners, served types); the full suite (495 passed, 2 skipped, 7 deselected); the image rebuilt and deployed to the Pi (`~/saveme/.deployed-commit` is `2988502`), where the manifest is served as `application/manifest+json` and Chromium loads every icon at its declared size with no console errors. Not merged or pushed.
+
+### Changes Made
+
+| Commit    | Type | Description |
+| --------- | ---- | ----------- |
+| `5847191` | feat | Add home-screen icons and a web app manifest |
+| `2988502` | docs | Mention the home-screen icon |
+
+### Key Decisions
+
+- **A separate edge-to-edge source, `app-icon.svg`.** iOS fills transparent pixels in a home-screen icon with black, and Android crops a maskable icon to its own shape, so both need the background to reach the edges. The drawing is scaled to 88% so its farthest point sits at about 35% of the width from the centre, inside the maskable safe zone (40%). The `any` icons stay `icon.svg` as drawn.
+- **PNGs committed, with a script to remake them.** Nothing on the Mac rendered SVG (no rsvg-convert, cairosvg or Pillow), and the Docker build already has enough stages. `scripts/build-icons.sh` runs rsvg-convert in a throwaway `debian:trixie-slim` container.
+- **`.webmanifest`, not `.json`.** Python 3.12's `mimetypes` maps it to `application/manifest+json`, and `nosniff` is on, so the served type is the right one without touching the app.
+- **A tiny PNG reader in `tests/support/png.py`.** Pillow isn't a dependency; the transparency test needs real pixels, and the "clear corners" test proves the reader can see transparency, so the full-bleed test can't pass by accident.
+- **`display: standalone`, untested on an iPhone.** It's what an installed app means. Saving goes through a link to `/api/jobs/<id>/file`; how iOS handles that in a home-screen app wasn't tested. If it misbehaves, `"display": "browser"` keeps the icon and opens Safari.
+
+### Issues Encountered
+
+- Running `build-icons.sh` pulled a newer `debian:trixie-slim`, so the next image build missed the cache and recompiled FFmpeg (more than 10 minutes on the Mac).
+- Full installation as an app on Android needs HTTPS; over `http://192.168.20.13:8000` Chrome adds a shortcut with the icon instead. iPhone "Add to Home Screen" works over HTTP.
+
+---
+
 ## 2026-12-02 19:14 IST — Session: SaveMe on the Raspberry Pi
 
 ### Summary
