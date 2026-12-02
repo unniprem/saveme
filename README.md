@@ -68,6 +68,7 @@ SaveMe sits in between: yt-dlp's reach, behind a one-page interface, running on 
 - A bounded queue, with limits on file size, job time and disk use
 - Automatic cleanup: files are deleted after you save them, or after a timeout
 - Light and dark mode, and a layout that works on a phone
+- Its own icon when you add it to your phone's home screen
 - No database, accounts, cookies, analytics or external services
 
 ## Installation
@@ -296,7 +297,7 @@ The server never fetches a remote URL itself; every network request happens in a
 app/          FastAPI app, job manager, worker, network guard, settings
 app/bin/      ffmpeg/ffprobe wrappers that allow local files only
 static/       the page: HTML, JavaScript, Tailwind source and brand assets
-scripts/      CSS build, Docker smoke test and FFmpeg check
+scripts/      CSS build, icon rendering, Docker smoke test and FFmpeg check
 tests/        unit, integration and opt-in real-site tests
 docs/         design spec and implementation plan
 ```
