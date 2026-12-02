@@ -2,6 +2,38 @@
 
 ---
 
+## 2026-12-02 12:32 IST — Session: Download only
+
+### Summary
+
+The owner asked for a new branch where SaveMe only downloads from the internet, with everything else removed, and for the old Docker image to be deleted and a new one built. They first also asked for streaming video, then dropped it ("ignore streaming do rest") once it was explained that HLS/DASH videos already download and live streams are refused on purpose. On `feature/download-only` the server, page, image and docs now cover only inspect, download (MP4, MP3, M4A), cancel, resume and delivery. Clip Studio (link and upload sources, clips, ZIPs), AI Highlights (transcriber, OpenRouter) and Make shorts (renderer, captions, face tracking) are gone: 21 app modules, 3 page scripts, about 30 test files and the feature docs. The old `saveme:local` (632 MB) was deleted and the new one is **308 MB** (arm64). Checks: the local suite (484 passed, 2 skipped, 7 deselected; 1248 before, the difference being the removed features' tests), the same suite in a fresh venv built from the new `requirements-dev.txt` (so nothing still leans on faster-whisper, NumPy or httpx at runtime), `scripts/docker-smoke.sh`, `scripts/docker-ffmpeg-check.sh` (18 matrix checks, 275 integration tests in the image), three real downloads through the container (MDN's CC0 MP4; a YouTube test video as 480p MP4 and as MP3, both with cover art) and the page in a real browser (fetch, download, auto-save; no console errors). Not merged or pushed.
+
+### Changes Made
+
+| Commit    | Type     | Description |
+| --------- | -------- | ----------- |
+| `27119db` | refactor | Remove Clip Studio, AI Highlights and Make shorts from the server |
+| `8524ea3` | refactor | Remove Clip Studio and Make shorts from the page |
+| `cc9e224` | build    | Slim the image to what downloads need |
+| `38f3815` | docs     | Describe SaveMe as a link downloader only |
+
+### Key Decisions
+
+- **Cut down the current code, not the old download-only commit.** `9b04e99` (before Clip Studio) was the reference, but later fixes reached downloads too (a resumed download's partial files counted inside its disk reservation, `8ddb5b8`; the shared `common.js`; the venv build stage), so the current files were trimmed and compared against `9b04e99` instead. `index.html`, `docker-smoke.sh` and the FFmpeg configure flags came out identical to `9b04e99`; `app.js` differs only by the `common.js` move.
+- **Streaming left as it is.** HLS and DASH videos (`.m3u8`, `.mpd`) already download through yt-dlp's native downloaders, behind the connection guard. Live streams stay refused: yt-dlp always hands live HLS to FFmpeg, which would need FFmpeg networking and would bypass the guard. The owner chose not to pursue it.
+- **The job view drops `kind`.** With one kind of job it carried nothing, the page never read it, and the download-only API didn't have it.
+- **Workers still drop `OPENROUTER_*` from their environment.** The owner's `.env` still holds an OpenRouter key; the scrub keeps it out of the processes that handle hostile pages, at no cost.
+- **requirements*.txt recompiled with uv, keeping every pin.** `uv pip compile` prefers the versions already in the output file, so the diff is removals only.
+- **The VP9 decoder stays in FFmpeg.** Its comment now gives the reason from the journal (the MP4 muxer's vpcC box needs VP9's pixel format, which only the decoder derives), not a guess.
+
+### Issues Encountered
+
+- `scripts/docker-smoke.sh` failed its loopback check on the first run: the owner's local `compose.override.yaml` publishes port 80 on every interface for phone access. It passed with `COMPOSE_FILE=compose.yaml`, and the container was then recreated with the override, so it is back on `0.0.0.0:80`.
+- The first scripted edit of `app/jobs.py` stopped on its last step (a block an earlier step had already removed) before writing anything; the edit was rerun without that step.
+- `tests/fixtures/faces/` (face-tracking images) was missed in the first pass and found by a final repo-wide search.
+
+---
+
 ## 2026-11-24 19:33 IST — Session: A smaller Docker image
 
 ### Summary
