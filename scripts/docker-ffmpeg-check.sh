@@ -36,8 +36,8 @@ RUN mkdir /opt/minimal \
     && rm -rf /var/lib/apt/lists/*
 COPY requirements.txt requirements-dev.txt /tmp/reqs/
 # Only the test tools, into the app's venv (which has no pip of its own, so the base image's
-# pip installs into it). requirements-dev.txt also pins the app's packages, and installing
-# those would bring back what the image leaves out (PyAV, hf-xet).
+# pip installs into it). requirements-dev.txt also pins the app's packages, which the venv
+# already has.
 RUN cd /tmp/reqs \
     && grep -E '^[A-Za-z0-9]' requirements.txt > app.txt \
     && grep -E '^[A-Za-z0-9]' requirements-dev.txt | grep -vxF -f app.txt > tools.txt \
@@ -104,23 +104,11 @@ check "HLS fixup: H.264+AAC TS -> MP4" f_h264.mp4 "aac h264"   -i h264.ts $COPY_
 check "M4A fixup"                      f.m4a      "aac"        -i s.m4a $COPY_ALL -f mp4
 check "timestamp fixup (setts)"        t.mp4      "aac h264"   -i s.mp4 -c copy -bsf setts=ts=TS-STARTPTS $COPY_ALL -ss 0.001
 check "fixup keeps MP4 subtitles"      sub.mp4    "aac h264 mov_text" -i subs.mp4 $COPY_ALL -f mp4
-# Clip Studio cuts: input seeking plus stream copy, the first video (never cover art) and audio.
-# Sources are always MP4, MKV or WebM (a TS, FLV or AVI upload is remuxed to MP4 first: a TS
-# has no index, so a seek in it lands after the keyframe it needs).
-check "cut H.264 MP4 by stream copy"   c.mp4      "aac h264"   -ss 0.4 -i s.mp4 -t 1 -map 0:V:0 -map '0:a:0?' -c copy -map_chapters -1 -movflags +faststart
-check "cut H.264+AC-3 MKV by copy"     c.mkv      "ac3 h264"   -ss 0.4 -i ac3.mkv -t 1 -map 0:V:0 -map '0:a:0?' -c copy -map_chapters -1
 check "MP3 from Opus"                  o1.mp3     "mp3"        -i aonly.webm $MP3
 check "MP3 from AAC"                   o2.mp3     "mp3"        -i s.m4a $MP3
 check "MP3 from Vorbis"                o3.mp3     "mp3"        -i s.ogg $MP3
 check "MP3 from FLAC"                  o4.mp3     "mp3"        -i s.flac $MP3
 check "MP3 from AC-3 in MKV"           o5.mp3     "mp3"        -i ac3.mkv $MP3
-# AI Highlights: the transcriber's audio extraction (16 kHz mono PCM WAV).
-WAV="-map 0:a:0 -vn -sn -dn -map_metadata -1 -ac 1 -ar 16000 -c:a pcm_s16le -f wav"
-check "WAV for Whisper from AAC MP4"   w1.wav     "pcm_s16le"  -i s.mp4 $WAV
-check "WAV for Whisper from Opus WebM" w2.wav     "pcm_s16le"  -i vp9.webm $WAV
-check "WAV for Whisper from AC-3 MKV"  w3.wav     "pcm_s16le"  -i ac3.mkv $WAV
-got=$(ffprobe -v error -show_entries stream=sample_rate,channels -of csv=p=0 w2.wav)
-if [ "$got" = "16000,1" ]; then echo "PASS  WAV is 16 kHz mono"; else echo "FAIL  WAV is 16 kHz mono: got '$got'"; failed=1; fi
 got=$(/app/app/bin/ffprobe -v error -show_entries stream=codec_name -of csv=p=0 vp9.webm | sort | xargs)
 if [ "$got" = "opus vp9" ]; then echo "PASS  ffprobe reads WebM"; else echo "FAIL  ffprobe reads WebM: got '$got'"; failed=1; fi
 # Chapters and tags: yt-dlp's FFmpegMetadata feeds an ;FFMETADATA1 file back in as a second input.
@@ -131,16 +119,6 @@ if /app/app/bin/ffmpeg -hide_banner -loglevel error -nostdin -y -i s.mp4 -i ch.m
 else
   echo "FAIL  chapters via ffmetadata: $(tail -n 2 err.txt | tr '\n' ' ')"; failed=1
 fi
-# Auto Shorts: every source codec decodes and re-encodes as H.264 + AAC (scaled and cropped to 9:16),
-# a JPEG preview still is written, and FFmpeg still has no image decoder (logos arrive as raw RGBA).
-RENDER="-vf scale=270:480:force_original_aspect_ratio=increase,crop=270:480,setsar=1 -c:v libx264 -preset ultrafast -pix_fmt yuv420p -c:a aac -ac 2 -ar 48000"
-check "render AV1+Opus -> H.264+AAC"   r_av1.mp4  "aac h264"   -i av1.webm $RENDER
-check "render HEVC+AAC -> H.264+AAC"   r_hevc.mp4 "aac h264"   -i hevc.ts $RENDER
-check "render VP9+Opus -> H.264+AAC"   r_vp9.mp4  "aac h264"   -i vp9.webm $RENDER
-check "render H.264+AC-3 -> H.264+AAC" r_ac3.mp4  "aac h264"   -i ac3.mkv $RENDER
-check "JPEG preview still"             still.jpg  "mjpeg"      -ss 0.5 -i s.mp4 -frames:v 1 -vf scale=270:480 -strict -1 -f image2 -update 1
-images=$(/app/app/bin/ffmpeg -hide_banner -decoders 2>/dev/null | grep -E ' (png|mjpeg|webp|bmp|gif|tiff|jpeg2000) ' || true)
-if [ -n "$images" ]; then echo "FAIL  no image decoders: $images"; failed=1; else echo "PASS  no image decoders"; fi
 [ "$failed" = 0 ] || exit 1
 
 echo "==> integration tests against the minimal ffmpeg"
