@@ -2,6 +2,33 @@
 
 ---
 
+## 2026-12-02 19:14 IST — Session: SaveMe on the Raspberry Pi
+
+### Summary
+
+The owner asked to set SaveMe up on their Raspberry Pi (`ssh unni@192.168.20.13`: a Pi 4 Model B with 8 GB, Debian 13 trixie arm64, which also runs the CCTV service). Docker Engine 29.10.1 and Compose v5.8.1 were installed from Docker's Debian repository, and `unni` was added to the `docker` group. The code at `d62771c` (`feature/download-only`) was copied to `~/saveme` with `git archive`, and `~/saveme/.deployed-commit` records which commit it is. The 308 MB arm64 image was built on the Mac and loaded on the Pi with `docker save | docker load` instead of being built there. The Pi has its own `.env` and a LAN `compose.override.yaml` (neither is in git), and the app is published on every interface at **http://192.168.20.13:8000**. It starts on boot (Docker is enabled, `restart: unless-stopped`). Checks: `/health` and the page over the LAN, a foreign Host header refused with 400, and the real-site suite run from the Mac against the Pi (`SAVEME_BASE_URL=http://192.168.20.13:8000 .venv/bin/pytest -m network -k "not reddit"`): 6 passed. No app code changed.
+
+### Changes Made
+
+| Commit | Type | Description |
+| ------ | ---- | ----------- |
+| —      | —    | No code changes. The deployment lives on the Pi (`~/saveme/.env`, `~/saveme/compose.override.yaml`). |
+
+### Key Decisions
+
+- **Built on the Mac, not the Pi.** The Pi's Wi-Fi is weak (2.4 GHz, −70 dBm, 2 Mbit/s receive rate, about 125 KB/s from the internet), and the Docker packages alone took over 10 minutes. Building there would have pulled about 500 MB of base images and packages, compiled FFmpeg on the Pi 4 and left 1–2 GB of build cache on an SD card with 6.5 GB free. The Mac is arm64 too, so its image (rebuilt from the clean HEAD with every layer cached, `d665c0b`) was saved, copied (115 MB gzipped) and loaded.
+- **Published on the LAN, like the Mac's override.** A Pi is only useful if other devices can reach it. The owner's Mac already publishes SaveMe on the home network for phone access with the same trade-off (no login, so anyone on the Wi-Fi can use it). `ALLOWED_HOSTS` adds `192.168.20.13`, `unni.local` and `unni`.
+- **Disk budget sized for the SD card.** `MAX_TOTAL_DISK_MB=3072` (default 10240) with `MAX_FILE_SIZE_MB=600`. Each download reserves 2 × `MAX_FILE_SIZE_MB`, so the first try (1536, the most the 2× rule allows) made one download's reservation the whole budget, and every new download evicted all unsaved finished files. 600 keeps the default ratio: two downloads' reservations plus room for finished files.
+- **Longer timeouts for the slow link.** `INSPECT_TIMEOUT_SECONDS=90`, because a YouTube inspect took 15–30 s on the Pi and once timed out at 30 s. `MAX_JOB_SECONDS=7200`, because at 125 KB/s the default 30 minutes stops anything over about 225 MB.
+- **Memory cgroup left off.** The Pi kernel boots with `cgroup_disable=memory`, so Compose's `mem_limit: 2g` is ignored (Docker warns at start). The per-worker 1 GB limit (`RLIMIT_DATA`) still applies. Turning the cgroup on needs `cgroup_enable=memory` in `/boot/firmware/cmdline.txt` and a reboot, which would interrupt the CCTV service, so that is left to the owner.
+
+### Issues Encountered
+
+- The first real-site runs failed intermittently: an inspect timed out at 30 s, one `POST /api/jobs` returned 502 (`unreachable`: the 5-second host lookup timed out, where lookups normally take 0.1–0.3 s), and one file download was reset mid-transfer. Each test passed when run alone, and the full suite passed after the timeout and disk changes. All three fit the weak Wi-Fi link; plugging in Ethernet (`eth0` is unused) should fix most of it.
+- `unni.local` resolves on the Mac only to the Pi's IPv6 link-local address, which doesn't reach the Pi at all (not even SSH), so use `192.168.20.13`.
+
+---
+
 ## 2026-12-02 12:32 IST — Session: Download only
 
 ### Summary
