@@ -2,6 +2,32 @@
 
 ---
 
+## 2026-12-02 22:14 IST — Session: iPhone downloads from the home-screen icon
+
+### Summary
+
+The owner reported that on their iPhone, after a download, SaveMe went to a blank screen asking "Open in…". The Pi's logs showed the phone adding the icon at 14:35 UTC, launching SaveMe cold at 14:43 and receiving the whole file (job `FTkZ2Crx…` expired as delivered), so the server side was fine. The cause was the previous session's `display: standalone`: iOS home-screen web apps have no download manager, so an attachment opens a full-screen "Open in…" screen with no way back (WebKit bug 290847, iOS 18.4+); Safari saves the same response to Downloads. On `feature/pwa-icon` the manifest now uses `display: browser`, and the page shows an amber note when it runs as an iOS home-screen app (`navigator.standalone === true`), telling the user to download in Safari and to re-add the icon with "Open as Web App" off. Checks: 2 tests written first and seen failing; the full suite (496 passed, 2 skipped); in Chromium at 390 px the note is hidden in a normal tab and shown when `navigator.standalone` is forced true. Not tested on a real iPhone, not deployed to the Pi, not merged or pushed.
+
+### Changes Made
+
+| Commit    | Type | Description |
+| --------- | ---- | ----------- |
+| `7de01ec` | fix  | Keep iPhone downloads out of the home-screen app's dead end |
+| `af90408` | docs | Say iPhone home-screen icons need "Open as Web App" off |
+
+### Key Decisions
+
+- **A note on the page as well as the manifest change.** Since iOS 26, every site added to the Home Screen opens as a web app by default whatever its manifest says, so `display: browser` alone may not change what an iPhone does. The note covers that case.
+- **`navigator.standalone`, not `(display-mode: standalone)`.** Only iOS sets it, and Android's installed apps download normally, so they shouldn't see the warning.
+- **No Web Share workaround.** `navigator.share` with files would let a home-screen app hand the file to "Save Video", but it needs a secure context, and the Pi serves plain HTTP on the LAN.
+- **Auto-save left as is.** With the note visible before any download starts, the extra branch in the save flow wasn't worth it.
+
+### Issues Encountered
+
+- iOS behaviour couldn't be tested here; the fix rests on the server logs, the WebKit bug report and Chromium checks. The owner needs to delete the existing icon and re-add it from Safari with "Open as Web App" off, because iOS keeps the mode an icon was added with.
+
+---
+
 ## 2026-12-02 19:50 IST — Session: Home-screen icon
 
 ### Summary
