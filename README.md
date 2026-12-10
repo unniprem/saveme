@@ -23,11 +23,27 @@ SaveMe is a small web app that runs in Docker on your computer. It puts a simple
 > [!IMPORTANT]
 > SaveMe is built for **one person on their own computer**. It has no login, so it only listens on `127.0.0.1`. Do not put it on the internet or your local network. See [Security](#security).
 
+## Quick start
+
+With [Docker](https://docs.docker.com/get-docker/) running, and `git` and `make` installed:
+
+```sh
+git clone https://github.com/unniprem/saveme.git
+cd saveme
+make start
+```
+
+The first start builds SaveMe, which takes a few minutes. When it prints `SaveMe is running at http://localhost:8000`, open that address, paste a link and choose **Fetch**.
+
+Run `make` on its own to list every command, or see [Commands](#commands). No `make` (on Windows, say)? Run `docker compose up -d --build` instead.
+
 ## Contents
 
+- [Quick start](#quick-start)
 - [Why SaveMe](#why-saveme)
 - [Features](#features)
 - [Installation](#installation)
+- [Commands](#commands)
 - [Updating](#updating)
 - [Uninstalling](#uninstalling)
 - [Usage](#usage)
@@ -55,7 +71,7 @@ SaveMe sits in between: yt-dlp's reach, behind a one-page interface, running on 
 - **Plays everywhere.** Downloads default to H.264 video with AAC audio in MP4, so they open in QuickTime, Windows Media Player, phones and TVs. "Best" is there when you want the highest quality regardless of codec.
 - **Honest.** The quality menu lists only what the source actually offers, progress is real and never estimated, and errors say what went wrong ("requires login", "unsupported", "busy") rather than "something went wrong".
 - **Safe by design.** A pasted link can't make SaveMe reach into your home network or router (see [Security](#security)), and the container runs locked down.
-- **Easy to run.** One command to start, one to stop, and one to remove it completely.
+- **Easy to run.** `make start` to run it, `make stop` to stop it and `make uninstall` to remove it completely.
 
 ## Features
 
@@ -81,8 +97,9 @@ SaveMe sits in between: yt-dlp's reach, behind a one-page interface, running on 
 | **Linux** | Docker Engine 25 or newer and the Docker Compose v2 plugin |
 | **Disk** | About 310 MB for the image (308 MB measured on arm64: FFmpeg, Deno, yt-dlp), plus room for the files you download |
 | **Network** | Internet access during the build and when downloading |
+| **git** and **make** | Often already installed. If not: on macOS run `xcode-select --install`; on Debian or Ubuntu run `sudo apt install git make`. `make` is optional: every command has a plain `docker compose` equivalent (see [Commands](#commands)). |
 
-Docker Engine 25 is the minimum because the Compose health check uses `start_interval`. Check what you have with `docker version` and `docker compose version`.
+Docker Engine 25 is the minimum because the Compose health check uses `start_interval`. `make check` tells you whether Docker is installed, running and new enough.
 
 ### Steps
 
@@ -94,14 +111,14 @@ cd saveme
 ```
 
 > [!NOTE]
-> Windows with Docker Desktop hasn't been tested yet. The repository keeps Unix line endings on every platform, so a normal clone should build; reports are welcome.
+> Windows with Docker Desktop hasn't been tested yet. The repository keeps Unix line endings on every platform, so a normal clone should build; reports are welcome. Windows has no `make`, so use the `docker compose` commands in [Commands](#commands).
 
 **2. (Optional) Change the settings**
 
-Every setting has a sensible default. To change one, copy the template and edit it:
+Every setting has a sensible default, so you can skip this. To change one, create a `.env` file from the template and edit it:
 
 ```sh
-cp .env.example .env
+make env                   # copies .env.example to .env
 ```
 
 See [Configuration](#configuration) for what each setting does.
@@ -109,39 +126,55 @@ See [Configuration](#configuration) for what each setting does.
 **3. Build and start**
 
 ```sh
-docker compose up -d --build
+make start
 ```
 
-The first build compiles a minimal FFmpeg from source, so it takes a few minutes. Later starts take seconds.
+This checks Docker, builds the image, starts SaveMe, waits until it's ready and prints its address. The first build compiles a minimal FFmpeg from source, so it takes a few minutes. Later starts take seconds.
 
 **4. Open it**
 
-Go to **<http://localhost:8000>**. To check that it's running:
-
-```sh
-docker compose ps          # STATUS should show "healthy"
-```
+Go to **<http://localhost:8000>**, or run `make open`. `make status` shows whether SaveMe is running and where.
 
 **Stop and start**
 
 ```sh
-docker compose stop        # stop, keeping the container
-docker compose start       # start it again
+make stop                  # stop SaveMe
+make start                 # start it again
 ```
 
-The container restarts automatically with Docker unless you stop it.
+SaveMe starts again by itself whenever Docker starts, unless you stopped it with `make stop`.
+
+## Commands
+
+Run `make` (or `make help`) in the `saveme` folder to list these. Each one wraps a Docker Compose command, shown in the last column for when `make` isn't available.
+
+| Command | What it does | Without `make` |
+|---|---|---|
+| `make start` | Checks Docker, builds SaveMe if needed, starts it, waits until it's ready and prints its address | `docker compose up -d --build --wait` |
+| `make stop` | Stops SaveMe | `docker compose stop` |
+| `make restart` | Restarts SaveMe, picking up changes to `.env` | `docker compose up -d --force-recreate --wait` |
+| `make status` | Shows whether SaveMe is running, and its address | `docker compose ps` |
+| `make open` | Opens SaveMe in your browser | Go to <http://localhost:8000> |
+| `make logs` | Follows SaveMe's log. Ctrl+C stops following; SaveMe keeps running | `docker compose logs -f saveme` |
+| `make env` | Creates `.env` from `.env.example`, so you can change settings | `cp .env.example .env` |
+| `make update` | Gets the latest code with `git pull` and rebuilds | `git pull`, then `docker compose up -d --build --force-recreate` |
+| `make uninstall` | Removes SaveMe's container and image; the folder stays | `docker compose down --rmi all` |
+| `make check` | Checks that Docker is installed, running and version 25 or newer | `docker version` and `docker compose version` |
+
+Commands for working on SaveMe itself are in [Development](#development).
 
 ## Updating
 
-Pull the latest code and rebuild:
+Get the latest code and rebuild:
 
 ```sh
 cd saveme
-git pull
-docker compose up -d --build --force-recreate
+make update
 ```
 
-Sites change often, and most "this used to work" problems are fixed by a newer yt-dlp. See [Updating yt-dlp](#updating-yt-dlp) to update it on its own.
+This runs `git pull` and rebuilds the image, then restarts SaveMe on the new one. Your `.env` is kept.
+
+Sites change often, and most "this used to work" problems are fixed by a newer yt-dlp. `make update` brings one in whenever SaveMe's pinned version has moved; see [Updating yt-dlp](#updating-yt-dlp) to update it on its own.
 
 ## Uninstalling
 
@@ -151,7 +184,7 @@ SaveMe keeps nothing on your computer outside its folder and its Docker image. I
 
 ```sh
 cd saveme
-docker compose down --rmi all
+make uninstall
 ```
 
 **2. Delete the folder** (this also removes your `.env`, if you made one)
@@ -209,7 +242,7 @@ Two safety checks are verified too: a page with no media (example.com) returns "
 
 ## Configuration
 
-Settings are environment variables read from `.env` (copy `.env.example` to start). All of them are optional; a blank or missing value means the default. Apply changes with `docker compose up -d`.
+Settings are environment variables read from `.env` (`make env` creates it from `.env.example`). All of them are optional; a blank or missing value means the default. Apply changes with `make restart`.
 
 An invalid value doesn't crash the app. It runs in a degraded mode: the page shows a banner naming the variable, and `/health` returns 503.
 
@@ -231,25 +264,30 @@ An invalid value doesn't crash the app. It runs in a degraded mode: the page sho
 
 ### Updating yt-dlp
 
-To update yt-dlp for good, bump the `yt-dlp` pin in `requirements.in`, recompile `requirements.txt`, update the default `YTDLP_VERSION` in the `Dockerfile` to match, and rebuild. For a quick one-off override:
+To update yt-dlp for good, bump the `yt-dlp` pin in `requirements.in`, recompile `requirements.txt`, update the default `YTDLP_VERSION` in the `Dockerfile` to match, and run `make start`. For a quick one-off override, with a version from [yt-dlp's releases](https://github.com/yt-dlp/yt-dlp/releases):
 
 ```sh
-docker compose build --no-cache --build-arg YTDLP_VERSION=<new-version>
+docker compose build --build-arg YTDLP_VERSION=<new-version>
 docker compose up -d
 ```
+
+Only the yt-dlp layer is rebuilt. The override lasts until the next `make start` or `make update`, which rebuild with the pinned version.
 
 ## Troubleshooting
 
 | Problem | What to do |
 |---|---|
-| The container is unhealthy or won't start | Run `docker compose logs saveme`. A bad setting appears in the log, and as a banner on the page, naming the variable. |
+| `make: command not found` | Install it (macOS: `xcode-select --install`; Debian or Ubuntu: `sudo apt install make`), or use the `docker compose` commands in [Commands](#commands). |
+| On macOS, `make` asks you to agree to the Xcode license | Run `sudo xcodebuild -license accept` once, or use the `docker compose` commands in [Commands](#commands). |
+| "Docker is installed but SaveMe can't reach it" | Start Docker Desktop and wait until it's running. On Linux, start Docker (`sudo systemctl start docker`) and make sure your user may use it ([Linux post-installation steps](https://docs.docker.com/engine/install/linux-postinstall/)). |
+| "SaveMe didn't start", or it won't stay up | Run `make logs`. A bad setting appears in the log, and as a banner on the page, naming the variable. |
 | "The host is not allowed" | Open the app at `localhost` or `127.0.0.1`, or add your host name to `ALLOWED_HOSTS`. |
 | "This video requires login" | The site wants an account. Logins aren't supported. |
 | Rate limits or "try again later" | The site is throttling your IP address. Wait and retry, or update yt-dlp. |
 | A site that used to work now fails | [Update yt-dlp](#updating-yt-dlp). |
 | Stuck on "Downloading video track (1 of 2)" | Many sites, YouTube included, send video and audio as separate tracks, which are joined at the end. At 1080p or Best the video track alone can be several hundred MB. The MB count under the bar shows it's moving; choose **Cancel** to stop. |
 | "Busy" or disk full | Finished files take space until saved or expired. Lower `MAX_READY_FILES` or `JOB_TTL_MINUTES`, or raise `MAX_TOTAL_DISK_MB` if the disk allows. |
-| Port 8000 is already in use | Set `SAVEME_PORT` in `.env` to a free port, then run `docker compose up -d`. |
+| "port is already allocated" or "address already in use" | Another program has port 8000. Run `make env`, set `SAVEME_PORT` in `.env` to a free port (such as `8080`), then run `make start`. |
 
 ## Security
 
@@ -309,11 +347,11 @@ Docker is the recommended way to run SaveMe. A native run skips the container ha
 You need Python 3.12+, `ffmpeg` and `ffprobe` on your `PATH`, [Deno](https://deno.com) on your `PATH` (for YouTube), and `curl` (to fetch the Tailwind CLI). The CSS build runs on macOS and Linux.
 
 ```sh
-python3 -m venv .venv
-.venv/bin/pip install -r requirements-dev.txt
-scripts/build-css.sh                 # builds static/dist/styles.css
-.venv/bin/python -m app              # serves http://127.0.0.1:8000
+make dev-setup                       # .venv with the dev packages, and static/dist/styles.css
+make dev                             # serves http://127.0.0.1:8000
 ```
+
+`make dev-setup` uses `python3`; if that's older than 3.12, name one that isn't: `make dev-setup PYTHON=python3.12`. It reinstalls the packages only when `requirements-dev.txt` changes, and rebuilds the CSS when the page changes.
 
 The native run doesn't read `.env`; set settings as environment variables in your shell instead.
 
@@ -321,18 +359,18 @@ The native run doesn't read `.env`; set settings as environment variables in you
 
 ```sh
 # Offline unit and integration tests (the default; network tests are skipped)
-.venv/bin/pytest -q
+make test
 
 # Docker smoke test: builds, waits for healthy, checks the API and the image hardening
-scripts/docker-smoke.sh
+make smoke
 
 # The minimal FFmpeg: a codec/container matrix plus the integration tests, run inside
 # a copy of the built image. Run it after changing the FFmpeg configure flags.
-scripts/docker-ffmpeg-check.sh
+make ffmpeg-check
 
-# Real-site checks: need the container running and internet access
-docker compose up -d --build
-.venv/bin/pytest -m network -v
+# Real-site checks: need SaveMe running and internet access
+make start
+make test-network
 ```
 
 The network tests read `SAVEME_BASE_URL` (default `http://127.0.0.1:8000`) and skip if `/health` can't be reached. Their URLs live in `tests/network/urls.py`; if a site removes a video, swap it there.
@@ -346,7 +384,7 @@ SaveMe is for media you have the right to save: your own uploads, public-domain 
 Bug reports, site compatibility reports and pull requests are welcome.
 
 - **A site doesn't work?** Check that it also fails with the latest yt-dlp. Most extraction problems belong [upstream](https://github.com/yt-dlp/yt-dlp/issues); open an issue here if SaveMe handles the failure badly.
-- **Pull requests:** keep each one focused on a single change, add tests for new behaviour, and make sure `.venv/bin/pytest -q` passes. For changes to the Docker image, also run `scripts/docker-smoke.sh`.
+- **Pull requests:** keep each one focused on a single change, add tests for new behaviour, and make sure `make test` passes. For changes to the Docker image, also run `make smoke`.
 - **Larger changes:** open an issue first so we can agree on the approach.
 - **Out of scope:** logins, user accounts and hosting SaveMe for other people. It's a single-user, local tool by design.
 
