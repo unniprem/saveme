@@ -9,9 +9,7 @@ downloads and client disconnects go straight through it). It:
   (no Origin header is fine: curl and scripts don't send one);
 - answers 503 config_error for /api/* while the app is degraded;
 - reads a POST body itself, before any JSON parsing, and answers 413 request_too_large
-  once it passes MAX_BODY_BYTES (Content-Length or not). The two exceptions are the Clip
-  Studio upload (UPLOAD_PATH) and the AI Highlights subtitle import (TRANSCRIPT_PATH), whose
-  routes read their bodies with limits of their own;
+  once it passes MAX_BODY_BYTES (Content-Length or not);
 - turns an unexpected exception into a 500 `internal` body; the traceback goes to the log only.
 
 Degraded mode: when the settings don't load (or TEMP_DIR is refused at startup) the
@@ -36,21 +34,14 @@ from starlette.datastructures import Headers, MutableHeaders
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from app.ai_jobs import TRANSCRIBER_CMD, AiManager
-from app.ai_routes import TRANSCRIPT_PATH, add_ai_routes
-from app.config import (AiSettings, ConfigError, RenderSettings, Settings, load_ai_settings, load_render_settings,
-                        load_settings)
+from app.config import ConfigError, Settings, load_settings
 from app.errors import CATALOG, AppError
 from app.filenames import content_disposition
 from app.jobs import APP_DIR, JobManager
-from app.mediafile import MAX_BATCH_CLIPS
 from app.netguard import (IpPolicy, Resolver, check_source_address, check_url_syntax, is_public_ip,
                           system_resolver)
-from app.render_jobs import RENDERER_CMD, RenderManager
-from app.render_routes import OWN_BODY_PATHS, add_render_routes
 from app.runner import DEFAULT_WORKER_CMD, RunWorker, run_worker
 from app.schemas import InspectRequest, JobRequest, Output, Quality
-from app.studio_routes import UPLOAD_IDLE_SECONDS, UPLOAD_PATH, add_studio_routes
 
 logger = logging.getLogger(__name__)
 
@@ -80,20 +71,6 @@ _DEFAULT_PORTS = {"http": 80, "https": 443}
 _HTTP_MESSAGES = {404: "Not found.", 405: "Method not allowed."}
 _CHOICES = {"output": get_args(Output), "quality": get_args(Quality)}
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]{0,63}")
-_TIME_FIELDS = frozenset({"start", "end"})
-# AI Highlights request fields: what each accepts, for any error about it.
-_ANALYSIS_FIELDS = {
-    "count": "count must be a whole number from 1 to 20",
-    "min_seconds": "min_seconds must be a number of seconds from 3 to 600",
-    "max_seconds": "max_seconds must be a number of seconds from 5 to 900",
-    "min_score": "min_score must be a whole number from 0 to 100",
-    "language": "language must be auto or a language from the list",
-    "instruction": "instruction can be at most 500 characters",
-    "retranscribe": "retranscribe must be true or false",
-    "transcribe_only": "transcribe_only must be true or false",
-}
-_LENGTH_RULE = "max_seconds must be at least 1 more than min_seconds"
-_NUMBER_ERRORS = frozenset({"float_type", "float_parsing", "finite_number", "greater_than_equal"})
 
 
 # --- Errors -------------------------------------------------------------------
@@ -113,41 +90,20 @@ def _config_message(exc: ConfigError) -> str:
 
 
 def _validation_message(errors: Sequence[dict]) -> str:
-    """A plain message naming the offending field, from FastAPI's first validation error.
-    A field inside a batch's clip list is named with its clip: "Clip 2: start must be …"."""
+    """A plain message naming the offending field, from FastAPI's first validation error."""
     if not errors:
         return CATALOG["invalid_request"][1]
     error = errors[0]
     kind = error.get("type")
     if kind == "json_invalid":
         return "The request body isn't valid JSON."
-    loc = [part for part in error.get("loc", ()) if part != "body"]
-    if len(loc) >= 2 and loc[0] == "clips" and isinstance(loc[1], int):
-        clip = f"Clip {loc[1] + 1}"
-        if len(loc) == 2:
-            return f"{clip} must be an object with a start and an end"
-        return f"{clip}: {_field_message(kind, '.'.join(str(part) for part in loc[2:]))}"
-    field = ".".join(str(part) for part in loc)
-    if not field and kind == "value_error" and _LENGTH_RULE in str(error.get("msg", "")):
-        return _LENGTH_RULE
+    field = ".".join(str(part) for part in error.get("loc", ()) if part != "body")
     if not field:
         return "The request body must be a JSON object."
-    if field == "clips" and kind in ("too_short", "too_long"):
-        return f"Send 1 to {MAX_BATCH_CLIPS} clips."
-    if field == "clips" and kind == "list_type":
-        return "clips must be a list"
-    return _field_message(kind, field)
-
-
-def _field_message(kind: object, field: str) -> str:
     if kind == "extra_forbidden":  # the only case where the field name comes from the client
         if _FIELD_NAME.fullmatch(field):
             return f"{field} is not an accepted field"
         return "The request has a field that isn't accepted"
-    if field in _ANALYSIS_FIELDS and kind != "missing":
-        return _ANALYSIS_FIELDS[field]
-    if kind in _NUMBER_ERRORS and field in _TIME_FIELDS:
-        return f"{field} must be a number of seconds, 0 or more"
     if kind == "literal_error" and field in _CHOICES:
         return f"{field} must be one of: {', '.join(_CHOICES[field])}"
     if kind == "missing":
@@ -238,7 +194,7 @@ class _Guard:
             await send(message)
 
         refusal = self._refusal(scope)
-        if refusal is None and scope["method"] == "POST" and not _reads_own_body(scope["path"]):
+        if refusal is None and scope["method"] == "POST":
             refusal, receive = await self._read_body(scope, receive)
         if refusal is not None:
             await refusal(scope, receive, send_with_headers)
@@ -297,12 +253,6 @@ class _Guard:
         return None
 
 
-def _reads_own_body(path: str) -> bool:
-    """The routes that read their own bodies, with limits of their own."""
-    return (path == UPLOAD_PATH or TRANSCRIPT_PATH.fullmatch(path) is not None
-            or OWN_BODY_PATHS.fullmatch(path) is not None)
-
-
 def _replay(messages: list[Message], receive: Receive) -> Receive:
     """A receive that hands out `messages` first, then defers to `receive`."""
     pending = list(messages)
@@ -316,14 +266,11 @@ def _replay(messages: list[Message], receive: Receive) -> Receive:
 # --- Runtime state and delivery ---------------------------------------------------
 
 class _Runtime:
-    """The job manager (and the AI manager beside it) once started, or the configuration error
-    that stopped them."""
+    """The job manager once started, or the configuration error that stopped it."""
 
     def __init__(self, config_error: ConfigError | None) -> None:
         self.config_error = config_error
         self.manager: JobManager | None = None
-        self.ai: AiManager | None = None
-        self.render: RenderManager | None = None
 
     def unavailable(self) -> AppError | None:
         if self.manager is not None:
@@ -335,16 +282,6 @@ class _Runtime:
         if self.manager is None:
             raise self.unavailable()
         return self.manager
-
-    def ai_manager(self) -> AiManager:
-        if self.ai is None:
-            raise self.unavailable()
-        return self.ai
-
-    def render_manager(self) -> RenderManager:
-        if self.render is None:
-            raise self.unavailable()
-        return self.render
 
 
 class _FileDelivery(Response):
@@ -428,11 +365,10 @@ class _FileDelivery(Response):
 
 def _api_router(settings: Settings, runtime: _Runtime, *, worker_cmd: tuple[str, ...],
                 ip_policy: IpPolicy, resolver: Resolver, run_worker: RunWorker,
-                delivery_idle_seconds: float, delivery_max_seconds: float,
-                upload_idle_seconds: float) -> APIRouter:
+                delivery_idle_seconds: float, delivery_max_seconds: float) -> APIRouter:
     router = APIRouter(prefix="/api")
     inspections = asyncio.Semaphore(settings.max_active_inspections)
-    checking_links = 0  # job and source requests whose links are being resolved
+    checking_links = 0  # job requests whose links are being resolved
 
     async def check_link(url: str, jobs: JobManager) -> None:
         """Resolve the link's host while holding a queue place, so lookups are bounded."""
@@ -485,10 +421,6 @@ def _api_router(settings: Settings, runtime: _Runtime, *, worker_cmd: tuple[str,
         return _FileDelivery(runtime.jobs(), job_id, idle=delivery_idle_seconds,
                              limit=delivery_max_seconds)
 
-    add_studio_routes(router, settings, runtime.jobs, check_link=check_link,
-                      upload_idle_seconds=upload_idle_seconds)
-    add_ai_routes(router, runtime.ai_manager, idle_seconds=upload_idle_seconds)
-    add_render_routes(router, runtime.render_manager, idle_seconds=upload_idle_seconds)
     return router
 
 
@@ -505,20 +437,8 @@ def create_app(
     sweep_interval: float = 60.0,
     delivery_idle_seconds: float = DELIVERY_IDLE_SECONDS,
     delivery_max_seconds: float = DELIVERY_MAX_SECONDS,
-    upload_idle_seconds: float = UPLOAD_IDLE_SECONDS,
-    ai_settings: AiSettings | ConfigError | None = None,
-    transcriber_cmd: Sequence[str] = TRANSCRIBER_CMD,
-    openrouter_transport=None,
-    render_settings: RenderSettings | ConfigError | None = None,
-    renderer_cmd: Sequence[str] = RENDERER_CMD,
-    render_capabilities=None,
 ) -> FastAPI:
-    """`ai_settings` None means AI Highlights with no OpenRouter key, and `render_settings` None the
-    default Auto Shorts settings (the module-level app reads both from the environment).
-    `openrouter_transport` replaces the network in tests; `render_capabilities` the FFmpeg check."""
     worker_cmd = tuple(worker_cmd)
-    ai = load_ai_settings({}) if ai_settings is None else ai_settings
-    rendering = load_render_settings({}) if render_settings is None else render_settings
     healthy_settings = settings if isinstance(settings, Settings) else None
     runtime = _Runtime(settings if healthy_settings is None else None)
 
@@ -533,17 +453,6 @@ def create_app(
                 runtime.config_error = exc
             else:
                 runtime.manager = manager
-                runtime.ai = AiManager(ai, manager, run_worker=run_worker, transcriber_cmd=transcriber_cmd,
-                                       transport=openrouter_transport)
-                if isinstance(ai, ConfigError):
-                    logger.error("Invalid AI setting: %s AI Highlights is off; downloads and manual "
-                                 "clipping work as usual.", _config_message(ai))
-                runtime.render = RenderManager(rendering, manager, healthy_settings, run_worker=run_worker,
-                                               renderer_cmd=renderer_cmd, capabilities=render_capabilities)
-                await runtime.render.start()
-                if isinstance(rendering, ConfigError):
-                    logger.error("Invalid Auto Shorts setting: %s Auto Shorts is off; everything else works "
-                                 "as usual.", _config_message(rendering))
         if runtime.config_error is not None:
             logger.error("Invalid configuration: %s saveme is running in degraded mode "
                          "(the API answers 503) until this is fixed and saveme is restarted.",
@@ -551,12 +460,6 @@ def create_app(
         try:
             yield
         finally:
-            render_manager, runtime.render = runtime.render, None
-            if render_manager is not None:
-                await render_manager.shutdown()
-            ai_manager, runtime.ai = runtime.ai, None
-            if ai_manager is not None:
-                await ai_manager.shutdown()
             manager, runtime.manager = runtime.manager, None
             if manager is not None:
                 await manager.shutdown()
@@ -594,8 +497,7 @@ def create_app(
                                        ip_policy=ip_policy, resolver=resolver,
                                        run_worker=run_worker,
                                        delivery_idle_seconds=delivery_idle_seconds,
-                                       delivery_max_seconds=delivery_max_seconds,
-                                       upload_idle_seconds=upload_idle_seconds))
+                                       delivery_max_seconds=delivery_max_seconds))
     return app
 
 
@@ -606,19 +508,4 @@ def _settings_or_error() -> Settings | ConfigError:
         return exc
 
 
-def _ai_settings_or_error() -> AiSettings | ConfigError:
-    try:
-        return load_ai_settings(os.environ)
-    except ConfigError as exc:
-        return exc
-
-
-def _render_settings_or_error() -> RenderSettings | ConfigError:
-    try:
-        return load_render_settings(os.environ)
-    except ConfigError as exc:
-        return exc
-
-
-app = create_app(_settings_or_error(), ai_settings=_ai_settings_or_error(),
-                 render_settings=_render_settings_or_error())
+app = create_app(_settings_or_error())

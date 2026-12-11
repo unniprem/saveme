@@ -1,4 +1,4 @@
-// SaveMe shared page helpers, used by app.js (link downloads) and studio.js (Clip Studio).
+// SaveMe shared page helpers, used by app.js.
 // Plain browser JavaScript, no dependencies. Loaded first (all scripts are deferred, so they
 // run in document order) and exposed as one frozen object, window.SaveMe.
 "use strict";

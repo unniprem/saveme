@@ -3,7 +3,6 @@
 The image itself is checked by running scripts/docker-smoke.sh against a real Docker daemon.
 """
 import dataclasses
-import importlib.util
 import os
 import re
 import subprocess
@@ -12,10 +11,7 @@ import textwrap
 import time
 from pathlib import Path
 
-import pytest
-
-from app.config import (AiSettings, RenderSettings, Settings, load_ai_settings, load_render_settings,
-                        load_settings)
+from app.config import Settings, load_settings
 
 ROOT = Path(__file__).resolve().parents[2]
 
@@ -47,23 +43,14 @@ def test_dockerfile_ytdlp_arg_matches_lock():
 _COMPOSE_VARS = ["SAVEME_PORT"]
 
 
-# Variables whose default is blank (a secret the owner adds).
-_BLANK_VARS = ["OPENROUTER_API_KEY", "RENDER_FONTS_DIR"]
-
-
 def test_env_example_matches_settings_defaults():
     pairs = _parse_env_file(_read(".env.example"))
     keys = [k for k, _ in pairs]
     settings_vars = [f.name.upper() for f in dataclasses.fields(Settings)]
-    ai_vars = [f.name.upper() for f in dataclasses.fields(AiSettings)]
-    render_vars = [f.name.upper() for f in dataclasses.fields(RenderSettings)]
-    # exactly the Settings, AiSettings and RenderSettings variables plus the compose ones, no duplicates
-    assert sorted(keys) == sorted(settings_vars + ai_vars + render_vars + _COMPOSE_VARS)
-    assert all(v for k, v in pairs if k not in _BLANK_VARS), "every variable carries its default value"
-    assert all(not v for k, v in pairs if k in _BLANK_VARS), "no secret in the example"
+    # exactly the Settings variables plus the compose ones, no duplicates
+    assert sorted(keys) == sorted(settings_vars + _COMPOSE_VARS)
+    assert all(v for _k, v in pairs), "every variable carries its default value"
     assert load_settings(dict(pairs)) == load_settings({})
-    assert load_ai_settings(dict(pairs)) == load_ai_settings({})
-    assert load_render_settings(dict(pairs)) == load_render_settings({})
 
 
 def test_compose_binds_loopback_only():
@@ -218,41 +205,33 @@ def _stage(name: str) -> str:
 
 
 def test_runtime_copies_python_packages_from_a_build_stage():
-    # A file deleted in a later layer still ships in the earlier one, so the packages are
-    # installed and trimmed in the python stage, and the runtime copies only what's left.
+    # The packages are installed in the python stage, and the runtime copies only the venv,
+    # so pip never reaches the final image.
     text = _read("Dockerfile")
     runtime = text.rsplit("\nFROM ", 1)[1]
     assert not re.search(r"\bpip\b[^\n]*\binstall\b", runtime)
     assert re.search(r"^COPY --from=python /opt/venv /opt/venv$", runtime, re.M)
-    assert re.search(r"^COPY --from=python /opt/huggingface /opt/huggingface$", runtime, re.M)
     assert re.search(r"^ENV PATH=/opt/venv/bin:\$PATH$", runtime, re.M)
-    assert re.search(r"^ENV HF_HUB_OFFLINE=1$", runtime, re.M)
+    assert "python -m pip uninstall -q -y pip" in _stage("python")
     # The venv's python links to the base image's, so both stages must use the same one.
     python_from = re.search(r"^FROM (\S+) AS python$", text, re.M).group(1)
     assert runtime.split("\n", 1)[0] == python_from
-    # The build fails if the trim removed something the app imports.
-    assert re.search(r"^RUN python -c \"import faster_whisper, onnxruntime, ", runtime, re.M)
+    # The build fails if a package the app imports is missing.
+    assert re.search(r'^RUN python -c "import yt_dlp, fastapi, uvicorn, mutagen"$', runtime, re.M)
 
 
-def test_python_stage_leaves_out_what_the_app_never_runs():
-    stage = _stage("python")
-    # PyAV (faster-whisper decodes files with it; SaveMe passes samples) and hf-xet (downloads
-    # only) go after the models are fetched, and a stub stands in for PyAV's import.
-    assert stage.index("python -m app.whisper_models") < stage.index("uninstall -q -y av hf-xet")
-    site = "/opt/venv/lib/python3.12/site-packages"
-    assert re.search(rf"^COPY docker/pyav_stub\.py {site}/av/__init__\.py$", stage, re.M)
-    # onnxruntime's C-API library: the Python module has the runtime built in.
-    assert f"rm {site}/onnxruntime/capi/libonnxruntime.so.*" in stage
-    assert "python -m pip uninstall -q -y pip" in stage
-
-
-def test_pyav_stub_fails_by_name_when_used():
-    spec = importlib.util.spec_from_file_location("av", ROOT / "docker" / "pyav_stub.py")
-    av = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(av)
-    # What faster_whisper.audio.decode_audio would reach for first.
-    with pytest.raises(AttributeError, match=r"PyAV is left out of the SaveMe image \(asked for av\.open\)"):
-        av.open
+def test_image_only_downloads():
+    # No transcription, AI or rendering: no Whisper models, PyAV stub, caption fonts or video
+    # encoders, and FFmpeg goes back to stream copy and MP3.
+    text = _read("Dockerfile")
+    for gone in ("huggingface", "whisper", "pyav", "onnxruntime", "fonts-", "libx264", "libass", "libdav1d"):
+        assert gone not in text.lower(), gone
+    assert not (ROOT / "docker").exists()
+    requirements = _read("requirements.in")
+    for gone in ("faster-whisper", "httpx", "onnxruntime", "numpy"):
+        assert gone not in requirements, gone
+    encoders = re.search(r"--enable-encoder=(\S+)", _ffmpeg_configure()).group(1).split(",")
+    assert encoders == ["libmp3lame"]
 
 
 def test_runtime_stage_disables_deno_update_check():
@@ -265,14 +244,6 @@ def test_readme_configuration_table_lists_every_setting():
     text = _read("README.md")
     table = text.split("## Configuration", 1)[1].split("\n### ", 1)[0]
     rows = set(re.findall(r"^\| `([A-Z_]+)` \|", table, re.M))
-    settings_vars = {f.name.upper() for f in dataclasses.fields(Settings)}
-    settings_vars |= {f.name.upper() for f in dataclasses.fields(AiSettings)}
-    settings_vars |= {f.name.upper() for f in dataclasses.fields(RenderSettings)}
-    assert settings_vars <= rows, sorted(settings_vars - rows)
+    settings_vars = {f.name.upper() for f in dataclasses.fields(Settings)} | set(_COMPOSE_VARS)
+    assert settings_vars == rows, sorted(settings_vars ^ rows)
 
-
-def test_readme_describes_clip_studio_limits_honestly():
-    # Cuts are stream copies: the README must say so, and say what that means for the start.
-    text = _read("README.md")
-    assert "## Clip Studio" in text or "### Clip Studio" in text
-    assert "without re-encoding" in text and "keyframe" in text

@@ -2,6 +2,65 @@
 
 ---
 
+## 2026-12-02 19:14 IST — Session: SaveMe on the Raspberry Pi
+
+### Summary
+
+The owner asked to set SaveMe up on their Raspberry Pi (`ssh unni@192.168.20.13`: a Pi 4 Model B with 8 GB, Debian 13 trixie arm64, which also runs the CCTV service). Docker Engine 29.10.1 and Compose v5.8.1 were installed from Docker's Debian repository, and `unni` was added to the `docker` group. The code at `d62771c` (`feature/download-only`) was copied to `~/saveme` with `git archive`, and `~/saveme/.deployed-commit` records which commit it is. The 308 MB arm64 image was built on the Mac and loaded on the Pi with `docker save | docker load` instead of being built there. The Pi has its own `.env` and a LAN `compose.override.yaml` (neither is in git), and the app is published on every interface at **http://192.168.20.13:8000**. It starts on boot (Docker is enabled, `restart: unless-stopped`). Checks: `/health` and the page over the LAN, a foreign Host header refused with 400, and the real-site suite run from the Mac against the Pi (`SAVEME_BASE_URL=http://192.168.20.13:8000 .venv/bin/pytest -m network -k "not reddit"`): 6 passed. No app code changed.
+
+### Changes Made
+
+| Commit | Type | Description |
+| ------ | ---- | ----------- |
+| —      | —    | No code changes. The deployment lives on the Pi (`~/saveme/.env`, `~/saveme/compose.override.yaml`). |
+
+### Key Decisions
+
+- **Built on the Mac, not the Pi.** The Pi's Wi-Fi is weak (2.4 GHz, −70 dBm, 2 Mbit/s receive rate, about 125 KB/s from the internet), and the Docker packages alone took over 10 minutes. Building there would have pulled about 500 MB of base images and packages, compiled FFmpeg on the Pi 4 and left 1–2 GB of build cache on an SD card with 6.5 GB free. The Mac is arm64 too, so its image (rebuilt from the clean HEAD with every layer cached, `d665c0b`) was saved, copied (115 MB gzipped) and loaded.
+- **Published on the LAN, like the Mac's override.** A Pi is only useful if other devices can reach it. The owner's Mac already publishes SaveMe on the home network for phone access with the same trade-off (no login, so anyone on the Wi-Fi can use it). `ALLOWED_HOSTS` adds `192.168.20.13`, `unni.local` and `unni`.
+- **Disk budget sized for the SD card.** `MAX_TOTAL_DISK_MB=3072` (default 10240) with `MAX_FILE_SIZE_MB=600`. Each download reserves 2 × `MAX_FILE_SIZE_MB`, so the first try (1536, the most the 2× rule allows) made one download's reservation the whole budget, and every new download evicted all unsaved finished files. 600 keeps the default ratio: two downloads' reservations plus room for finished files.
+- **Longer timeouts for the slow link.** `INSPECT_TIMEOUT_SECONDS=90`, because a YouTube inspect took 15–30 s on the Pi and once timed out at 30 s. `MAX_JOB_SECONDS=7200`, because at 125 KB/s the default 30 minutes stops anything over about 225 MB.
+- **Memory cgroup left off.** The Pi kernel boots with `cgroup_disable=memory`, so Compose's `mem_limit: 2g` is ignored (Docker warns at start). The per-worker 1 GB limit (`RLIMIT_DATA`) still applies. Turning the cgroup on needs `cgroup_enable=memory` in `/boot/firmware/cmdline.txt` and a reboot, which would interrupt the CCTV service, so that is left to the owner.
+
+### Issues Encountered
+
+- The first real-site runs failed intermittently: an inspect timed out at 30 s, one `POST /api/jobs` returned 502 (`unreachable`: the 5-second host lookup timed out, where lookups normally take 0.1–0.3 s), and one file download was reset mid-transfer. Each test passed when run alone, and the full suite passed after the timeout and disk changes. All three fit the weak Wi-Fi link; plugging in Ethernet (`eth0` is unused) should fix most of it.
+- `unni.local` resolves on the Mac only to the Pi's IPv6 link-local address, which doesn't reach the Pi at all (not even SSH), so use `192.168.20.13`.
+
+---
+
+## 2026-12-02 12:32 IST — Session: Download only
+
+### Summary
+
+The owner asked for a new branch where SaveMe only downloads from the internet, with everything else removed, and for the old Docker image to be deleted and a new one built. They first also asked for streaming video, then dropped it ("ignore streaming do rest") once it was explained that HLS/DASH videos already download and live streams are refused on purpose. On `feature/download-only` the server, page, image and docs now cover only inspect, download (MP4, MP3, M4A), cancel, resume and delivery. Clip Studio (link and upload sources, clips, ZIPs), AI Highlights (transcriber, OpenRouter) and Make shorts (renderer, captions, face tracking) are gone: 21 app modules, 3 page scripts, about 30 test files and the feature docs. The old `saveme:local` (632 MB) was deleted and the new one is **308 MB** (arm64). Checks: the local suite (484 passed, 2 skipped, 7 deselected; 1248 before, the difference being the removed features' tests), the same suite in a fresh venv built from the new `requirements-dev.txt` (so nothing still leans on faster-whisper, NumPy or httpx at runtime), `scripts/docker-smoke.sh`, `scripts/docker-ffmpeg-check.sh` (18 matrix checks, 275 integration tests in the image), three real downloads through the container (MDN's CC0 MP4; a YouTube test video as 480p MP4 and as MP3, both with cover art) and the page in a real browser (fetch, download, auto-save; no console errors). Not merged or pushed.
+
+### Changes Made
+
+| Commit    | Type     | Description |
+| --------- | -------- | ----------- |
+| `27119db` | refactor | Remove Clip Studio, AI Highlights and Make shorts from the server |
+| `8524ea3` | refactor | Remove Clip Studio and Make shorts from the page |
+| `cc9e224` | build    | Slim the image to what downloads need |
+| `38f3815` | docs     | Describe SaveMe as a link downloader only |
+
+### Key Decisions
+
+- **Cut down the current code, not the old download-only commit.** `9b04e99` (before Clip Studio) was the reference, but later fixes reached downloads too (a resumed download's partial files counted inside its disk reservation, `8ddb5b8`; the shared `common.js`; the venv build stage), so the current files were trimmed and compared against `9b04e99` instead. `index.html`, `docker-smoke.sh` and the FFmpeg configure flags came out identical to `9b04e99`; `app.js` differs only by the `common.js` move.
+- **Streaming left as it is.** HLS and DASH videos (`.m3u8`, `.mpd`) already download through yt-dlp's native downloaders, behind the connection guard. Live streams stay refused: yt-dlp always hands live HLS to FFmpeg, which would need FFmpeg networking and would bypass the guard. The owner chose not to pursue it.
+- **The job view drops `kind`.** With one kind of job it carried nothing, the page never read it, and the download-only API didn't have it.
+- **Workers still drop `OPENROUTER_*` from their environment.** The owner's `.env` still holds an OpenRouter key; the scrub keeps it out of the processes that handle hostile pages, at no cost.
+- **requirements*.txt recompiled with uv, keeping every pin.** `uv pip compile` prefers the versions already in the output file, so the diff is removals only.
+- **The VP9 decoder stays in FFmpeg.** Its comment now gives the reason from the journal (the MP4 muxer's vpcC box needs VP9's pixel format, which only the decoder derives), not a guess.
+
+### Issues Encountered
+
+- `scripts/docker-smoke.sh` failed its loopback check on the first run: the owner's local `compose.override.yaml` publishes port 80 on every interface for phone access. It passed with `COMPOSE_FILE=compose.yaml`, and the container was then recreated with the override, so it is back on `0.0.0.0:80`.
+- The first scripted edit of `app/jobs.py` stopped on its last step (a block an earlier step had already removed) before writing anything; the edit was rerun without that step.
+- `tests/fixtures/faces/` (face-tracking images) was missed in the first pass and found by a final repo-wide search.
+
+---
+
 ## 2026-11-24 19:33 IST — Session: A smaller Docker image
 
 ### Summary

@@ -29,29 +29,22 @@ FROM denoland/deno:bin-${DENO_VERSION}@${DENO_DIGEST} AS deno
 # --- ffmpeg: a minimal build with only what the app uses. Debian's ffmpeg package added
 # ~410 MB of libraries (LLVM, Mesa, X11, every codec) that the app never touches.
 # What the app needs from ffmpeg:
-#   - stream copy for downloads and Clip Studio cuts: merging, remuxing to MP4, yt-dlp's
-#     fixups. That needs demuxers, muxers, parsers and bitstream filters.
+#   - stream copy: merging video and audio, remuxing to MP4, and yt-dlp's fixups. That needs
+#     demuxers, muxers, parsers and bitstream filters. No video is decoded, but the vp9
+#     decoder stays: the MP4 muxer's vpcC box needs VP9's pixel format, which only the
+#     decoder derives while probing (without it, VP9 -> MP4 writes a file that won't open).
 #   - for MP3: common web audio decoders, plus libmp3lame.
-#   - for AI Highlights transcription: the same audio decoders, resampled (aresample) to
-#     16 kHz mono 16-bit PCM (pcm_s16le encoder) in a WAV file (wav muxer).
-#   - for Auto Shorts rendering (docs/AUTO_SHORTS_DESIGN.md §3):
-#       decoders h264, hevc, vp8, vp9 and AV1 (libdav1d), and rawvideo with its demuxer (a
-#       logo arrives as raw RGBA: app.png decodes the PNG in Python, so FFmpeg still never
-#       parses an image); encoders libx264 (GPL: this makes the binary GPL-2.0+; SaveMe only
-#       runs it, so the app stays MIT; publishing the image means offering this source), aac,
-#       mjpeg (preview stills) and rawvideo (frames for face tracking); muxers image2 (one
-#       still) and rawvideo; swscale; libass (burned-in captions, shaped with HarfBuzz) and the
-#       filters the render graphs use. transpose, hflip and vflip apply a phone video's rotation.
+#   - tags and chapters: the ffmetadata demuxer (yt-dlp's FFmpegMetadata). Cover art is
+#     embedded in Python (mutagen), so FFmpeg never parses an image.
 #   - local files only: no network protocols, and no HLS/DASH/concat demuxers that open
 #     other files. This also shrinks the attack surface for hostile media.
 # After changing these flags, run scripts/docker-ffmpeg-check.sh.
-# libav* is linked statically into ffmpeg/ffprobe; libmp3lame, libx264, libass (with freetype,
-# fribidi, harfbuzz, fontconfig) and libdav1d stay Debian shared libraries.
+# libav* is linked statically into ffmpeg/ffprobe; libmp3lame stays a Debian shared library.
 FROM debian:trixie-slim AS ffmpeg
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
         ca-certificates curl xz-utils gcc libc6-dev make nasm pkg-config \
-        libmp3lame-dev zlib1g-dev libx264-dev libass-dev libdav1d-dev \
+        libmp3lame-dev zlib1g-dev \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /src
 ARG FFMPEG_VERSION
@@ -70,28 +63,24 @@ RUN ./configure \
         --disable-doc \
         --disable-ffplay \
         --disable-avdevice \
-        --enable-gpl \
+        --disable-swscale \
         --enable-pthreads \
         --enable-zlib \
         --enable-libmp3lame \
-        --enable-libx264 \
-        --enable-libass \
-        --enable-libdav1d \
         --enable-protocol=file,pipe \
-        --enable-demuxer=mov,matroska,mpegts,flv,avi,ogg,mp3,aac,flac,wav,ffmetadata,rawvideo \
-        --enable-muxer=mp4,ipod,mov,matroska,webm,mp3,wav,image2,rawvideo \
+        --enable-demuxer=mov,matroska,mpegts,flv,avi,ogg,mp3,aac,flac,wav,ffmetadata \
+        --enable-muxer=mp4,ipod,mov,matroska,webm,mp3 \
         --enable-parsers \
         --enable-bsfs \
-        --enable-decoder=h264,hevc,vp8,vp9,libdav1d,rawvideo,aac,aac_latm,mp3,mp3float,mp2,mp2float,opus,vorbis,flac,alac,ac3,eac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw \
-        --enable-encoder=libmp3lame,pcm_s16le,libx264,aac,mjpeg,rawvideo \
-        --enable-filter=aresample,aformat,anull,null,format,crop,scale,pad,setsar,fps,split,overlay,vstack,boxblur,eq,colorchannelmixer,ass,trim,atrim,setpts,asetpts,concat,anullsrc,apad,transpose,hflip,vflip \
+        --enable-decoder=vp9,aac,aac_latm,mp3,mp3float,mp2,mp2float,opus,vorbis,flac,alac,ac3,eac3,pcm_s16le,pcm_s16be,pcm_s24le,pcm_s32le,pcm_f32le,pcm_u8,pcm_alaw,pcm_mulaw \
+        --enable-encoder=libmp3lame \
+        --enable-filter=aresample,aformat,anull,null,format \
     && make -j"$(nproc)" \
     && make install
 
-# --- python: the app's packages in a virtual environment, and the Whisper models. A file
-# deleted in a later layer still ships in the earlier one, so the packages are trimmed here
-# and the runtime stage copies only what's left. Keep this FROM the same as the runtime's:
-# the venv's python is a link to the base image's.
+# --- python: the app's packages in a virtual environment. The runtime stage copies only the
+# venv, so pip never reaches the final image. Keep this FROM the same as the runtime's: the
+# venv's python is a link to the base image's.
 FROM python:3.12-slim-trixie AS python
 RUN python -m venv /opt/venv
 ENV PATH=/opt/venv/bin:$PATH
@@ -100,42 +89,15 @@ COPY requirements.txt ./
 RUN pip install --no-cache-dir -r requirements.txt
 # No-op unless overridden: docker compose build --build-arg YTDLP_VERSION=<new>
 ARG YTDLP_VERSION=2026.10.26
-RUN pip install --no-cache-dir "yt-dlp[default]==${YTDLP_VERSION}"
-
-# AI Highlights: faster-whisper models, fetched at build time into a root-owned Hugging Face
-# cache the app can read but not change. At runtime the transcriber can't open any network
-# connection, so a model must be here: rebuild with --build-arg WHISPER_MODELS="base small"
-# to add one (WHISPER_MODEL picks which is used).
-ARG WHISPER_MODELS=base
-ENV HF_HOME=/opt/huggingface HF_HUB_DISABLE_TELEMETRY=1
-COPY app/transcript.py app/whisper_models.py app/errors.py app/__init__.py /tmp/models/app/
-RUN cd /tmp/models && python -m app.whisper_models ${WHISPER_MODELS} \
-    && rm -rf /tmp/models "${HF_HOME}/xet" \
-    && chmod -R a+rX "${HF_HOME}"
-
-# Leave out what SaveMe never runs (about 130 MB):
-#   - PyAV (~92 MB). faster-whisper imports it to decode audio files, but SaveMe passes it
-#     samples, so a stub stands in for the import (docker/pyav_stub.py). PyAV also brought a
-#     second, full FFmpeg: every decoder, and the network protocols the build above leaves out.
-#   - hf-xet (~11 MB): it only speeds up downloads, and the models are fetched above.
-#   - onnxruntime's C-API library (~27 MB): its Python module has the runtime built in.
-#   - pip: nothing is installed at runtime.
-RUN pip uninstall -q -y av hf-xet \
-    && rm /opt/venv/lib/python3.12/site-packages/onnxruntime/capi/libonnxruntime.so.* \
+RUN pip install --no-cache-dir "yt-dlp[default]==${YTDLP_VERSION}" \
     && python -m pip uninstall -q -y pip
-COPY docker/pyav_stub.py /opt/venv/lib/python3.12/site-packages/av/__init__.py
 
 # --- runtime
 FROM python:3.12-slim-trixie
-# The shared libraries the ffmpeg build links against: libmp3lame0 (MP3), libx264-164 (H.264),
-# libass9 (captions; it brings freetype, fribidi, harfbuzz and fontconfig) and libdav1d7 (AV1).
-# Caption fonts, all free licences, none committed to this repository: Roboto (Apache-2.0),
-# DejaVu (Bitstream Vera licence) and Manjari for Malayalam (SIL OFL 1.1).
+# libmp3lame0: the MP3 encoder library the ffmpeg build links against.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends libmp3lame0 libx264-164 libass9 libdav1d7 \
-        fontconfig fonts-roboto-unhinted fonts-dejavu-core fonts-smc-manjari \
-    && rm -rf /var/lib/apt/lists/* \
-    && fc-cache -f
+    && apt-get install -y --no-install-recommends libmp3lame0 \
+    && rm -rf /var/lib/apt/lists/*
 COPY --from=ffmpeg /opt/ffmpeg/bin/ffmpeg /opt/ffmpeg/bin/ffprobe /usr/local/bin/
 # Fail the build if a shared library is missing or the binary isn't FFMPEG_VERSION.
 ARG FFMPEG_VERSION
@@ -146,16 +108,12 @@ COPY --from=deno /deno /usr/local/bin/deno
 ARG DENO_VERSION
 RUN deno --version | grep -q "^deno ${DENO_VERSION} "
 
-# The app's packages and the Whisper models, trimmed in the python stage. Root-owned, like
-# the app code: the app user can read them but not change them.
+# The app's packages, from the python stage. Root-owned, like the app code: the app user can
+# read them but not change them.
 COPY --from=python /opt/venv /opt/venv
-COPY --from=python /opt/huggingface /opt/huggingface
 ENV PATH=/opt/venv/bin:$PATH
-ENV HF_HOME=/opt/huggingface HF_HUB_DISABLE_TELEMETRY=1
-# Nothing reaches Hugging Face at runtime.
-ENV HF_HUB_OFFLINE=1
-# Fail the build if the trim took something the app imports.
-RUN python -c "import faster_whisper, onnxruntime, ctranslate2, numpy, yt_dlp, fastapi, uvicorn, httpx"
+# Fail the build if a package the app imports is missing.
+RUN python -c "import yt_dlp, fastapi, uvicorn, mutagen"
 
 WORKDIR /app
 # App code stays root-owned, so the app user can read but not modify it.

@@ -63,10 +63,10 @@ async def test_lifecycle_to_ready(make_manager, settings, temp_dir):
     assert job.ready_at is not None and job.error is None
 
     view = manager.public_view(job)
-    assert set(view) == {"job_id", "kind", "status", "detail", "progress_percent", "downloaded_bytes",
+    assert set(view) == {"job_id", "status", "detail", "progress_percent", "downloaded_bytes",
                          "total_bytes", "notice", "error", "filename", "reason",
                          "resume_seconds"}
-    assert view["job_id"] == job.id and view["status"] == "ready" and view["kind"] == "download"
+    assert view["job_id"] == job.id and view["status"] == "ready"
     assert view["filename"] == "My Video.mp4" and view["error"] is None
     assert view["resume_seconds"] is None
     assert str(temp_dir) not in json.dumps(view)

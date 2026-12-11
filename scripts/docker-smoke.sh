@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Docker smoke test: build and start the compose service, wait until it is healthy, then
-# check the API basics (AI Highlights included) and the image hardening.
+# check the API basics and the image hardening.
 #
 #   scripts/docker-smoke.sh
 #
@@ -81,49 +81,6 @@ inspect '{"url":"not a url"}'
 echo "==> inspect http://169.254.169.254/ -> 403"
 inspect '{"url":"http://169.254.169.254/"}'
 [ "$CODE" = 403 ] || fail "expected HTTP 403, got $CODE: $BODY"
-
-echo "==> Clip Studio: limits, and an upload that isn't a video -> 422 after the probe"
-studio="$(curl -sS --noproxy '*' --max-time 10 "$BASE/api/studio")" || fail "GET /api/studio: request failed"
-case "$studio" in
-  *'"max_upload_bytes":'*'"min_clip_seconds":0.1'*) ;;
-  *) fail "GET /api/studio returned: $studio" ;;
-esac
-resp="$(head -c 4096 /dev/urandom | curl -sS --noproxy '*' --max-time 30 -w "${NL}%{http_code}" \
-  -H 'Content-Type: application/octet-stream' --data-binary @- "$BASE/api/sources/upload")" \
-  || fail "POST /api/sources/upload: request failed"
-[ "${resp##*"$NL"}" = 202 ] || fail "expected HTTP 202 for the upload, got: $resp"
-source_id="$(printf '%s' "${resp%"$NL"*}" | sed -n 's/.*"source_id":"\([A-Za-z0-9_-]*\)".*/\1/p')"
-[ -n "$source_id" ] || fail "no source_id in: $resp"
-for _ in $(seq 1 30); do
-  view="$(curl -sS --noproxy '*' --max-time 10 "$BASE/api/sources/$source_id")" || fail "GET source failed"
-  case "$view" in *'"status":"failed"'*) break ;; esac
-  sleep 1
-done
-case "$view" in
-  *'"code":"unreadable_media"'*) ;;
-  *) fail "expected the probe to refuse random bytes as unreadable_media, got: $view" ;;
-esac
-
-echo "==> AI Highlights: status answers, and the configured Whisper model is in the image, offline"
-ai="$(curl -sS --noproxy '*' --max-time 10 "$BASE/api/ai/status")" || fail "GET /api/ai/status: request failed"
-case "$ai" in
-  *'"available":true'*) ;;
-  *) fail "GET /api/ai/status returned: ${ai:0:300}" ;;
-esac
-case "$ai" in *sk-or-*) fail "GET /api/ai/status shows an API key" ;; esac
-in_container sh -c 'python -m app.whisper_models --list | grep -x "${WHISPER_MODEL:-base}  installed" >/dev/null' \
-  || fail "the Whisper model ${WHISPER_MODEL:-base} isn't installed in the image"
-in_container sh -c 'test "$HF_HUB_OFFLINE" = 1' || fail "HF_HUB_OFFLINE isn't 1 in the container"
-
-echo "==> Auto Shorts: options, then a captioned 9:16 short rendered in the container"
-shorts="$(curl -sS --noproxy '*' --max-time 10 "$BASE/api/shorts/options")" || fail "GET /api/shorts/options failed"
-case "$shorts" in
-  *'"available":true'*'"captions_available":true'*) ;;
-  *) fail "GET /api/shorts/options returned: ${shorts:0:300}" ;;
-esac
-in_container python - < scripts/smoke_shorts.py || fail "the Auto Shorts render in the container failed"
-peak="$(in_container cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo unknown)"
-echo "    container memory peak so far: $peak bytes"
 
 echo "==> runs as uid 10001"
 uid="$(in_container id -u)" || fail "id -u failed in the container"
