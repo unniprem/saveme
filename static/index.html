@@ -8,6 +8,9 @@
   <meta name="referrer" content="no-referrer">
   <title>SaveMe</title>
   <link rel="icon" href="/static/brand/icon.svg" type="image/svg+xml">
+  <link rel="manifest" href="/static/manifest.webmanifest">
+  <link rel="apple-touch-icon" href="/static/brand/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-title" content="SaveMe">
   <link rel="stylesheet" href="/static/dist/styles.css">
   <script src="/static/common.js" defer></script>
   <script src="/static/app.js" defer></script>
@@ -55,6 +58,11 @@
     <div id="banner" role="alert" hidden class="mb-6 rounded-2xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-900 dark:border-red-900/60 dark:bg-red-950/40 dark:text-red-200">
       <p class="font-semibold">SaveMe can't download anything until its settings are fixed.</p>
       <p id="banner-text" class="mt-1 break-words"></p>
+    </div>
+
+    <div id="home-screen-note" hidden class="mb-6 rounded-2xl bg-amber-50 px-4 py-3 text-sm text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+      <p class="font-semibold">Downloads don't work in the iPhone home-screen app.</p>
+      <p class="mt-1">iOS shows the file on an “Open in…” screen with no way back. Open SaveMe in Safari to download. To fix the icon, delete it, then add SaveMe to your Home Screen again from Safari with “Open as Web App” turned off.</p>
     </div>
 
     <section id="how" aria-labelledby="how-title">

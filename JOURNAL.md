@@ -2,6 +2,60 @@
 
 ---
 
+## 2026-12-02 22:14 IST — Session: iPhone downloads from the home-screen icon
+
+### Summary
+
+The owner reported that on their iPhone, after a download, SaveMe went to a blank screen asking "Open in…". The Pi's logs showed the phone adding the icon at 14:35 UTC, launching SaveMe cold at 14:43 and receiving the whole file (job `FTkZ2Crx…` expired as delivered), so the server side was fine. The cause was the previous session's `display: standalone`: iOS home-screen web apps have no download manager, so an attachment opens a full-screen "Open in…" screen with no way back (WebKit bug 290847, iOS 18.4+); Safari saves the same response to Downloads. On `feature/pwa-icon` the manifest now uses `display: browser`, and the page shows an amber note when it runs as an iOS home-screen app (`navigator.standalone === true`), telling the user to download in Safari and to re-add the icon with "Open as Web App" off. Checks: 2 tests written first and seen failing; the full suite (496 passed, 2 skipped); in Chromium at 390 px the note is hidden in a normal tab and shown when `navigator.standalone` is forced true. Not tested on a real iPhone, not deployed to the Pi, not merged or pushed.
+
+### Changes Made
+
+| Commit    | Type | Description |
+| --------- | ---- | ----------- |
+| `7de01ec` | fix  | Keep iPhone downloads out of the home-screen app's dead end |
+| `af90408` | docs | Say iPhone home-screen icons need "Open as Web App" off |
+
+### Key Decisions
+
+- **A note on the page as well as the manifest change.** Since iOS 26, every site added to the Home Screen opens as a web app by default whatever its manifest says, so `display: browser` alone may not change what an iPhone does. The note covers that case.
+- **`navigator.standalone`, not `(display-mode: standalone)`.** Only iOS sets it, and Android's installed apps download normally, so they shouldn't see the warning.
+- **No Web Share workaround.** `navigator.share` with files would let a home-screen app hand the file to "Save Video", but it needs a secure context, and the Pi serves plain HTTP on the LAN.
+- **Auto-save left as is.** With the note visible before any download starts, the extra branch in the save flow wasn't worth it.
+
+### Issues Encountered
+
+- iOS behaviour couldn't be tested here; the fix rests on the server logs, the WebKit bug report and Chromium checks. The owner needs to delete the existing icon and re-add it from Safari with "Open as Web App" off, because iOS keeps the mode an icon was added with.
+
+---
+
+## 2026-12-02 19:50 IST — Session: Home-screen icon
+
+### Summary
+
+With SaveMe on the Pi, the owner asked whether the logo could be added for a PWA ("just add the logo", after being told what full installation would need). The page had only an SVG favicon, which home screens don't use, so adding it to a phone showed a screenshot or a letter. On `feature/pwa-icon` (branched from `feature/download-only`) the page now links `static/manifest.webmanifest` (SaveMe, standalone, theme colour `#2d0f92`) with 192 and 512 px PNG icons and a 512 px maskable one, plus a 180 px `apple-touch-icon` and `apple-mobile-web-app-title`. Checks: 11 new tests written first and seen failing (page links, manifest fields, each icon's PNG size, full-bleed icons with no transparent pixels, plain icons keeping their clear corners, served types); the full suite (495 passed, 2 skipped, 7 deselected); the image rebuilt and deployed to the Pi (`~/saveme/.deployed-commit` is `2988502`), where the manifest is served as `application/manifest+json` and Chromium loads every icon at its declared size with no console errors. Not merged or pushed.
+
+### Changes Made
+
+| Commit    | Type | Description |
+| --------- | ---- | ----------- |
+| `5847191` | feat | Add home-screen icons and a web app manifest |
+| `2988502` | docs | Mention the home-screen icon |
+
+### Key Decisions
+
+- **A separate edge-to-edge source, `app-icon.svg`.** iOS fills transparent pixels in a home-screen icon with black, and Android crops a maskable icon to its own shape, so both need the background to reach the edges. The drawing is scaled to 88% so its farthest point sits at about 35% of the width from the centre, inside the maskable safe zone (40%). The `any` icons stay `icon.svg` as drawn.
+- **PNGs committed, with a script to remake them.** Nothing on the Mac rendered SVG (no rsvg-convert, cairosvg or Pillow), and the Docker build already has enough stages. `scripts/build-icons.sh` runs rsvg-convert in a throwaway `debian:trixie-slim` container.
+- **`.webmanifest`, not `.json`.** Python 3.12's `mimetypes` maps it to `application/manifest+json`, and `nosniff` is on, so the served type is the right one without touching the app.
+- **A tiny PNG reader in `tests/support/png.py`.** Pillow isn't a dependency; the transparency test needs real pixels, and the "clear corners" test proves the reader can see transparency, so the full-bleed test can't pass by accident.
+- **`display: standalone`, untested on an iPhone.** It's what an installed app means. Saving goes through a link to `/api/jobs/<id>/file`; how iOS handles that in a home-screen app wasn't tested. If it misbehaves, `"display": "browser"` keeps the icon and opens Safari.
+
+### Issues Encountered
+
+- Running `build-icons.sh` pulled a newer `debian:trixie-slim`, so the next image build missed the cache and recompiled FFmpeg (more than 10 minutes on the Mac).
+- Full installation as an app on Android needs HTTPS; over `http://192.168.20.13:8000` Chrome adds a shortcut with the icon instead. iPhone "Add to Home Screen" works over HTTP.
+
+---
+
 ## 2026-12-02 19:14 IST — Session: SaveMe on the Raspberry Pi
 
 ### Summary
