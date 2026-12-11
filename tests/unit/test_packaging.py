@@ -240,6 +240,40 @@ def test_runtime_stage_disables_deno_update_check():
     assert re.search(r"^ENV DENO_NO_UPDATE_CHECK=1$", runtime, re.M)
 
 
+def _make_targets() -> tuple[set[str], set[str]]:
+    """(every target in the Makefile, the ones `make help` lists: those with a ## comment)."""
+    text = _read("Makefile")
+    targets = set(re.findall(r"^([a-z][a-z-]*):", text, re.M))
+    listed = set(re.findall(r"^([a-z][a-z-]*):.*## ", text, re.M))
+    return targets, listed
+
+
+def _readme_make_commands() -> set[str]:
+    """Targets the README shows as commands: `make x` in backticks, or a code line `make x`.
+    Prose such as "make sure" doesn't count."""
+    return set(re.findall(r"(?:`|^[ \t]*)make ([a-z][a-z-]*)(?![\w-])", _read("README.md"), re.M))
+
+
+def test_readme_make_commands_exist():
+    # Every `make <target>` the README tells someone to run is a real target.
+    targets, _ = _make_targets()
+    used = _readme_make_commands()
+    assert used, "the README shows make commands"
+    assert used <= targets, sorted(used - targets)
+
+
+def test_readme_documents_every_make_command():
+    # Every command `make help` lists appears in the README.
+    _, listed = _make_targets()
+    missing = listed - _readme_make_commands()
+    assert not missing, sorted(missing)
+
+
+def test_make_help_is_the_default():
+    # A bare `make` lists the commands rather than building or deleting anything.
+    assert re.search(r"^\.DEFAULT_GOAL := help$", _read("Makefile"), re.M)
+
+
 def test_readme_configuration_table_lists_every_setting():
     text = _read("README.md")
     table = text.split("## Configuration", 1)[1].split("\n### ", 1)[0]

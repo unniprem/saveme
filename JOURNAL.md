@@ -2,6 +2,36 @@
 
 ---
 
+## 2026-12-10 18:55 IST — Session: Makefile and a make-first README
+
+### Summary
+
+The owner asked for an updated README and a Makefile, so that if the repository goes public anyone can install and use SaveMe easily, as the download-only app it is now (no video editing). On `feature/easy-install` (branched from `feature/pwa-icon`, which holds the download-only work) a new `Makefile` wraps Docker Compose: `make start` checks Docker, builds, waits until healthy and prints the address; `stop`, `restart`, `status`, `open`, `logs`, `env`, `update`, `uninstall` and `check` cover the rest, and development targets wrap the venv, CSS, tests, smoke test and FFmpeg check. A bare `make` lists them. The README gains a three-line quick start and a Commands table with the plain `docker compose` equivalent of each target, and its install, update, uninstall, troubleshooting and development sections now use make. Checks: 3 tests written first and seen failing (README commands exist, every listed target is documented, help is the default); the full suite (499 passed, 2 skipped); `make help` under GNU make 3.81 (macOS) and 4.4.1; with a real image build: `check` with Docker unreachable and with a stub engine 24, `start` on a port another program held, a bad setting, `restart`, `open` (stubbed), `env`, and a fresh clone in a scratch folder through `start`, `update`, `uninstall` and `update` outside git. Not merged, pushed or deployed to the Pi.
+
+### Changes Made
+
+| Commit    | Type | Description |
+| --------- | ---- | ----------- |
+| `3e538e4` | feat | Add a Makefile to install, run, update and remove SaveMe |
+| `00e389c` | docs | Make the README a make-first install guide |
+
+### Key Decisions
+
+- **Make wraps Compose, nothing more.** Every target is one Compose command plus checks and messages, and the README lists the plain command beside each, so Windows (no make) and curious users lose nothing.
+- **`make start` uses `--build` every time.** A cached rebuild takes seconds and means `start` always runs the code in the folder, so a manual `git pull` can't leave an old image running. The cost is that a one-off yt-dlp build-arg override lasts only until the next `start` or `update`; the README says so.
+- **Check `/health` after starting.** On macOS, Docker Desktop published 127.0.0.1:8000 although another dev server already listened there, and requests went to that server; Compose reported healthy. `start` now fails with the port advice when `/health` isn't SaveMe's.
+- **Show the bad setting, not just "see the logs".** A bad setting leaves SaveMe running but unhealthy, and `/health` names it, so the failure message prints it. The wait is 60 s (startup takes about 3 s on the Mac).
+- **Bare `make` is help.** Running make with no target must never build or delete anything.
+- **Dropped `--no-cache` from the yt-dlp override.** Changing `YTDLP_VERSION` already busts the cache at the pip layer; `--no-cache` recompiled FFmpeg for nothing.
+
+### Issues Encountered
+
+- `/usr/bin/make` on this Mac stops with "You have not agreed to the Xcode license agreements" (xcode-select points at Xcode.app); tests used `/Library/Developer/CommandLineTools/usr/bin/make` (3.81). The README covers it in Troubleshooting.
+- This Mac has a local `compose.override.yaml` (in `.git/info/exclude`) that publishes SaveMe on the LAN; the first test run was reachable at the Mac's LAN address until stopped. Later runs used `-f compose.yaml`, which binds 127.0.0.1 only and refused the LAN address.
+- The image build cache was empty, so the first build took 5.5 minutes. The image was removed again by the `make uninstall` test; the build cache stays.
+
+---
+
 ## 2026-12-02 22:14 IST — Session: iPhone downloads from the home-screen icon
 
 ### Summary
